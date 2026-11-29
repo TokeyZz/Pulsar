@@ -1,8 +1,8 @@
 {
-    "Author": "Drovolon, TokeyZz",
+    "Author": "Drovolon/采购(爆改)",
     "Name": "Pulsar(EXTRA)",
     "Punchline": "音频文件同步 + QQ音乐/网易云实时内录 + 代理支持 + 简体中文（Pulsar 增强版）",
-    "Description": "基于 Drovolon/Pulsar 二次开发的增强版，配合 Lightless 等兼容同步插件使用（输入 /pulsar 打开界面）。\n\n【插件功能】\n支持在游戏内与附近玩家同步播放本地音频文件夹、Penumbra Mod 音频、Beefweb 播放器，以及电脑软件的实时播放声音。\n\n【对比原版 Pulsar 新增功能】\n1. 实时进程内录：自动捕获 QQ 音乐 / 网易云音乐或任意指定软件声音（不混入游戏音效与语音），无需下载本地音频即可同步播歌。\n2. 低延迟 Opus 实时流：支持 Cloudflare Workers 免费中继与本机直连传输，兼容原版通信协议不崩端。\n3. 实时流代理支持：播主推流与听众收听均支持跟随系统代理、自定义 HTTP/SOCKS5 代理（Clash / v2rayN 等）及直连模式，并提供一键连通性测试，保障国内网络稳定连接 Cloudflare 中继。\n4. 自动增益补偿（AGC）与歌名同步：自动均衡软件音量，并通过独立进程读取 Windows SMTC 实时同步歌名与歌手。\n5. 全界面简体中文与防残留强化：支持中英界面热切换，游戏异常崩溃时后台音频进程自动强退不占资源。",
+    "Description": "基于 Drovolon/Pulsar 二次开发的增强版，输入 /pulsar 打开界面，需配合 Lightless 等兼容同步插件使用。\n\n【插件简介】\n支持在游戏内与附近玩家同步播放本地音频文件夹、Penumbra Mod 音频、Beefweb 播放器，以及电脑软件的实时播放声音。\n\n【对比原版 Pulsar 新增功能】\n1. 实时进程内录：自动捕获 QQ 音乐 / 网易云音乐或任意指定软件声音（不混入游戏音效与语音），无需本地音乐文件即可实时同步播歌。\n2. 低延迟 Opus 实时流：支持 Cloudflare Workers 免费中继与本机直连两种模式，无缝兼容原版协议不崩端。\n3. 实时流网络代理：在「设置」页统一配置，播主推流与听众收听双端生效，支持跟随系统代理、自定义 HTTP/SOCKS5 代理（Clash / v2rayN 等）及直连模式，并附一键连通性测试。\n4. 自动增益补偿（AGC）与歌名同步：自动均衡软件音量，并通过 Windows SMTC 实时同步当前歌曲名与歌手。\n5. 全界面简体中文与防残留强化：支持中英界面热切换，游戏异常退出时后台音频进程自动强退不占资源。",
     "IconUrl": "https://raw.githubusercontent.com/TokeyZz/Pulsar/main/Pulsar/images/icon.png",
     "ApplicableVersion": "any",
     "Tags": [
