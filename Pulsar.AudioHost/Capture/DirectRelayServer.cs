@@ -13,7 +13,7 @@ namespace Pulsar.AudioHost.Capture;
 /// </summary>
 internal sealed class DirectRelayServer : IAsyncDisposable
 {
-    private readonly HttpListener listener = new();
+    private readonly HttpListener listener;
     private readonly string expectedPath;
     private readonly ConcurrentDictionary<Guid, WebSocket> subscribers = new();
     private readonly CancellationTokenSource cts = new();
@@ -24,24 +24,45 @@ internal sealed class DirectRelayServer : IAsyncDisposable
     public DirectRelayServer(int port, string roomId)
     {
         expectedPath = $"/sub/{roomId}";
-        // Bind localhost by default if wildcard bind fails (e.g. without URL ACL), trying wildcard first.
-        try
+        listener = StartListenerWithFallback(port, expectedPath);
+        acceptLoop = Task.Run(() => AcceptLoopAsync(cts.Token));
+    }
+
+    private static HttpListener StartListenerWithFallback(int port, string expectedPath)
+    {
+        // Note: on Windows, a failed HttpListener.Start() automatically disposes the HttpListener instance,
+        // so each fallback attempt must use a brand-new HttpListener.
+        string[][] candidates =
+        [
+            [$"http://+:{port}/"],
+            [$"http://127.0.0.1:{port}/", $"http://localhost:{port}/"],
+            [$"http://127.0.0.1:{port}/"],
+        ];
+
+        Exception? lastError = null;
+        for (var i = 0; i < candidates.Length; i++)
         {
-            listener.Prefixes.Add($"http://+:{port}/");
-            listener.Start();
-            Log.Information("DirectRelayServer listening on http://+:{port}{path}", port, expectedPath);
-        }
-        catch (HttpListenerException ex)
-        {
-            Log.Warning(ex, "Wildcard HttpListener bind failed on port {port}; falling back to localhost only (works with cloudflared/FRP)", port);
-            listener.Prefixes.Clear();
-            listener.Prefixes.Add($"http://localhost:{port}/");
-            listener.Prefixes.Add($"http://127.0.0.1:{port}/");
-            listener.Start();
-            Log.Information("DirectRelayServer listening on http://127.0.0.1:{port}{path}", port, expectedPath);
+            var prefixes = candidates[i];
+            var candidate = new HttpListener();
+            try
+            {
+                foreach (var p in prefixes) candidate.Prefixes.Add(p);
+                candidate.Start();
+                Log.Information("DirectRelayServer listening on {prefixes} (path={path})",
+                                string.Join(", ", prefixes), expectedPath);
+                return candidate;
+            }
+            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException)
+            {
+                lastError = ex;
+                try { candidate.Close(); } catch { /* ignore */ }
+                Log.Warning(ex, "DirectRelayServer bind failed for {prefixes}; trying fallback ({attempt}/{total})",
+                            string.Join(", ", prefixes), i + 1, candidates.Length);
+            }
         }
 
-        acceptLoop = Task.Run(() => AcceptLoopAsync(cts.Token));
+        throw new InvalidOperationException(
+            $"Failed to bind DirectHost listener on port {port}: {lastError?.Message}", lastError);
     }
 
     public async Task BroadcastAsync(byte[] payload, CancellationToken ct)
