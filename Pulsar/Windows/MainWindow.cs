@@ -47,12 +47,12 @@ public class MainWindow : Window, IDisposable
     private static string GetWindowName()
     {
 #if DEBUG
-        return $"Pulsar Dev Build ({GetTitlebarBuildVersion()})###pulsar";
+        return $"Pulsar(EXTRA) Dev Build ({GetTitlebarBuildVersion()})###pulsar";
 #else
         var version = Assembly.GetExecutingAssembly().GetName().Version;
         return version is null
-            ? "Pulsar###pulsar"
-            : $"Pulsar {version.Major}.{version.Minor}.{version.Build}.{version.Revision}###pulsar";
+            ? "Pulsar(EXTRA)###pulsar"
+            : $"Pulsar(EXTRA) {version.Major}.{version.Minor}.{version.Build}.{version.Revision}###pulsar";
 #endif
     }
 

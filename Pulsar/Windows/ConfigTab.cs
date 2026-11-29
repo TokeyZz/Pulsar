@@ -1,10 +1,14 @@
 using System;
+using System.Diagnostics;
+using System.Net.Http;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.ImGuiFileDialog;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
+using Pulsar.Common.Api;
 using Pulsar.Playback;
 
 namespace Pulsar.Windows;
@@ -17,10 +21,17 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
     private CancellationTokenSource? cancellation;
     private ScdConversionProgress progress = new();
 
+    private CancellationTokenSource? proxyTestCts;
+    private volatile bool proxyTesting;
+    private volatile string? proxyTestResult;
+    private volatile bool proxyTestOk;
+
     public void Dispose()
     {
         cancellation?.Cancel();
         cancellation?.Dispose();
+        proxyTestCts?.Cancel();
+        proxyTestCts?.Dispose();
     }
 
     public void Draw()
@@ -43,6 +54,8 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
             L.SetLanguage(plugin.Configuration.Language);
             plugin.Configuration.Save();
         }
+
+        DrawLiveProxySection();
 
         UiUtil.SectionHeader(theme, L.T("VOLUME", "音量与背景音乐"));
         ImGui.TextDisabled(L.T("Mute in-game BGM:", "自动静音游戏背景音乐（BGM）："));
@@ -164,6 +177,181 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
             {
                 if (success) selected(path);
             });
+    }
+
+    private void DrawLiveProxySection()
+    {
+        UiUtil.SectionHeader(theme, L.T("LIVE STREAM PROXY", "实时流网络代理"));
+        ImGui.TextWrapped(L.T(
+            "Applies to both broadcasting (upload) and listening (download) for live streams (e.g. Cloudflare Workers relay).",
+            "同时作用于实时流的播主推流与听众收听连接，用于在无法直连 Cloudflare 中继服务器时通过代理稳定传输。"));
+
+        var cfg = plugin.Configuration;
+        var modeLabels = new[]
+        {
+            L.T("Follow System Proxy (Recommended)", "跟随系统代理（推荐，自动适配 Clash / v2rayN）"),
+            L.T("Custom Proxy (HTTP / SOCKS5)", "自定义代理（HTTP / SOCKS5）"),
+            L.T("Direct (No Proxy)", "直连（不使用代理）"),
+        };
+
+        var modeIdx = (int)cfg.LiveProxyMode;
+        ImGui.SetNextItemWidth(340f * ImGuiHelpers.GlobalScale);
+        if (ImGui.Combo($"{L.T("Proxy Mode", "代理模式")}##liveProxyMode", ref modeIdx, modeLabels, modeLabels.Length))
+        {
+            cfg.LiveProxyMode = (LiveProxyMode)modeIdx;
+            cfg.Save();
+            plugin.ApplyLiveProxy();
+            proxyTestResult = null;
+        }
+
+        if (cfg.LiveProxyMode == LiveProxyMode.Custom)
+        {
+            var proxyUrl = cfg.LiveProxyUrl ?? "";
+            ImGui.SetNextItemWidth(340f * ImGuiHelpers.GlobalScale);
+            if (ImGui.InputTextWithHint(
+                    $"{L.T("Proxy Address", "代理地址")}##liveProxyUrl",
+                    "http://127.0.0.1:7890  /  socks5://127.0.0.1:10808",
+                    ref proxyUrl, 256))
+            {
+                cfg.LiveProxyUrl = proxyUrl;
+                cfg.Save();
+            }
+
+            if (!string.IsNullOrWhiteSpace(cfg.LiveProxyUrl) &&
+                !LiveProxyHelper.TryNormalizeProxyUrl(cfg.LiveProxyUrl, out _, out var err) &&
+                err is not null)
+            {
+                ImGui.TextColored(new Vector4(0.95f, 0.35f, 0.35f, 1f), err);
+            }
+            else
+            {
+                ImGui.TextDisabled(L.T(
+                    "Common local ports: Clash 7890 / 7897, v2rayN 10808 (socks5) / 10809 (http).",
+                    "常见本地端口：Clash 为 7890 / 7897，v2rayN 为 10808 (socks5) / 10809 (http)。"));
+            }
+
+            var halfW = 165f * ImGuiHelpers.GlobalScale;
+            var user = cfg.LiveProxyUsername ?? "";
+            ImGui.SetNextItemWidth(halfW);
+            if (ImGui.InputTextWithHint("##liveProxyUser", L.T("Username (optional)", "用户名（可选）"), ref user, 128))
+            {
+                cfg.LiveProxyUsername = user;
+                cfg.Save();
+            }
+
+            ImGui.SameLine();
+            var pass = cfg.LiveProxyPassword ?? "";
+            ImGui.SetNextItemWidth(halfW);
+            if (ImGui.InputTextWithHint("##liveProxyPass", L.T("Password (optional)", "密码（可选）"), ref pass, 128,
+                                        ImGuiInputTextFlags.Password))
+            {
+                cfg.LiveProxyPassword = pass;
+                cfg.Save();
+            }
+        }
+
+        if (ImGui.Button($"{L.T("Apply Proxy", "应用代理")}##applyLiveProxy"))
+        {
+            cfg.Save();
+            plugin.ApplyLiveProxy();
+        }
+
+        ImGui.SameLine();
+        using (ImRaii.Disabled(proxyTesting))
+        {
+            if (ImGui.Button($"{L.T(proxyTesting ? "Testing..." : "Test Connection", proxyTesting ? "测试中..." : "测试连通性")}##testLiveProxy"))
+            {
+                cfg.Save();
+                plugin.ApplyLiveProxy();
+                StartProxyConnectivityTest();
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(proxyTestResult))
+        {
+            var col = proxyTestOk
+                          ? new Vector4(0.3f, 0.85f, 0.45f, 1f)
+                          : new Vector4(0.95f, 0.35f, 0.35f, 1f);
+            ImGui.TextColored(col, proxyTestResult);
+        }
+    }
+
+    private void StartProxyConnectivityTest()
+    {
+        proxyTestCts?.Cancel();
+        proxyTestCts?.Dispose();
+        proxyTestCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = proxyTestCts.Token;
+
+        var cfg = plugin.Configuration;
+        var proxyCfg = cfg.BuildLiveProxyConfig();
+        var relayRaw = cfg.LiveRelayBaseUrl?.Trim() ?? "";
+
+        string targetUrl;
+        string targetLabel;
+        if (!string.IsNullOrWhiteSpace(relayRaw))
+        {
+            var norm = LiveStreamProtocol.NormalizeBaseUrl(relayRaw);
+            targetUrl = norm.StartsWith("wss://", StringComparison.OrdinalIgnoreCase)
+                            ? "https://" + norm["wss://".Length..]
+                            : norm.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)
+                                ? "http://" + norm["ws://".Length..]
+                                : norm;
+            targetLabel = L.T("relay server", "中继服务器");
+        }
+        else
+        {
+            targetUrl = "https://www.cloudflare.com/cdn-cgi/trace";
+            targetLabel = "Cloudflare";
+        }
+
+        proxyTesting = true;
+        proxyTestResult = null;
+
+        _ = Task.Run(async () =>
+        {
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                if (proxyCfg.Mode == LiveProxyMode.Custom &&
+                    !LiveProxyHelper.TryNormalizeProxyUrl(proxyCfg.ProxyUrl, out _, out var err))
+                {
+                    proxyTestOk = false;
+                    proxyTestResult = L.T($"Invalid proxy: {err}", $"代理地址无效：{err}");
+                    return;
+                }
+
+                using var handler = new SocketsHttpHandler
+                {
+                    UseProxy = proxyCfg.Mode != LiveProxyMode.Direct,
+                    Proxy = LiveProxyHelper.CreateWebProxy(proxyCfg),
+                    ConnectTimeout = TimeSpan.FromSeconds(8),
+                };
+                using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+                using var resp = await http.GetAsync(targetUrl, ct);
+                sw.Stop();
+
+                proxyTestOk = (int)resp.StatusCode < 500;
+                proxyTestResult = proxyTestOk
+                                      ? L.T(
+                                          $"OK: Connected to {targetLabel} (HTTP {(int)resp.StatusCode}, {sw.ElapsedMilliseconds}ms)",
+                                          $"连接成功：已连通{targetLabel}（HTTP {(int)resp.StatusCode}，延迟 {sw.ElapsedMilliseconds}ms）")
+                                      : L.T(
+                                          $"Failed: {targetLabel} returned HTTP {(int)resp.StatusCode}",
+                                          $"连接异常：{targetLabel} 返回 HTTP {(int)resp.StatusCode}");
+            }
+            catch (Exception ex)
+            {
+                sw.Stop();
+                var msg = ex.GetBaseException().Message;
+                proxyTestOk = false;
+                proxyTestResult = L.T($"Failed ({sw.ElapsedMilliseconds}ms): {msg}", $"连接失败（{sw.ElapsedMilliseconds}ms）：{msg}");
+            }
+            finally
+            {
+                proxyTesting = false;
+            }
+        }, ct);
     }
 
     private void DrawCheckbox(string label, bool value, System.Action<bool> set)

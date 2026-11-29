@@ -292,7 +292,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         {
             var relayUrl = cfg.LiveRelayBaseUrl ?? "";
             ImGui.SetNextItemWidth(-1f);
-            if (ImGui.InputTextWithHint("##liveRelayUrl", "wss://pulsar-music.1279583785.workers.dev", ref relayUrl, 256))
+            if (ImGui.InputTextWithHint("##liveRelayUrl", "wss://your-worker.workers.dev", ref relayUrl, 256))
             {
                 cfg.LiveRelayBaseUrl = relayUrl;
                 cfg.Save();
@@ -307,6 +307,35 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             {
                 cfg.LiveRelayToken = relayToken;
                 cfg.Save();
+            }
+
+            var proxyLabels = new[]
+            {
+                L.T("Proxy: System (Recommended)", "代理：跟随系统代理（推荐）"),
+                L.T("Proxy: Custom (HTTP / SOCKS5)", "代理：自定义（HTTP / SOCKS5）"),
+                L.T("Proxy: Direct (No Proxy)", "代理：直连（不使用代理）"),
+            };
+            var proxyIdx = (int)cfg.LiveProxyMode;
+            ImGui.SetNextItemWidth(-1f);
+            if (ImGui.Combo("##liveBroadcastProxyMode", ref proxyIdx, proxyLabels, proxyLabels.Length))
+            {
+                cfg.LiveProxyMode = (LiveProxyMode)proxyIdx;
+                cfg.Save();
+                plugin.ApplyLiveProxy();
+            }
+
+            if (cfg.LiveProxyMode == LiveProxyMode.Custom)
+            {
+                var proxyUrl = cfg.LiveProxyUrl ?? "";
+                ImGui.SetNextItemWidth(-1f);
+                if (ImGui.InputTextWithHint(
+                        "##liveBroadcastProxyUrl",
+                        "http://127.0.0.1:7890  /  socks5://127.0.0.1:10808",
+                        ref proxyUrl, 256))
+                {
+                    cfg.LiveProxyUrl = proxyUrl;
+                    cfg.Save();
+                }
             }
         }
         else
@@ -372,6 +401,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         if (dirty)
         {
             cfg.Save();
+            plugin.ApplyLiveProxy();
             ReloadLiveCapture();
         }
 

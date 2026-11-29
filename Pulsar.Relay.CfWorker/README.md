@@ -15,8 +15,8 @@ npx.cmd wrangler login
 npx.cmd wrangler deploy
 ```
 
-部署完成后，在 Pulsar 插件「Live Capture」设置中填入你的 Worker 地址，例如：
-`wss://pulsar-music.1279583785.workers.dev`
+部署完成后，在 Pulsar(EXTRA) 插件「实时内录（Live Capture）」设置中填入你的 Worker 地址，例如：
+`wss://your-worker.workers.dev`
 
 ## 可选：开启推流密码（防止陌生人白嫖你的中继）
 

@@ -27,25 +27,37 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
     private const int TargetAfterTrimBytes = BytesPerSecond * 240 / 1000;
 
     private readonly string streamUrl;
+    private readonly Func<LiveProxyConfig> proxyProvider;
     private readonly BufferedWaveProvider jitterBuffer;
     private readonly CancellationTokenSource cts = new();
     private readonly Task receiveTask;
     private readonly object bufferLock = new();
+    private readonly object reconnectLock = new();
+    private CancellationTokenSource? attemptCts;
 
     private volatile bool prebuffered;
     private bool disposed;
 
     public WaveFormat WaveFormat { get; } = new(SampleRate, 16, Channels);
 
-    public LiveOpusWaveProvider(string streamUrl)
+    public LiveOpusWaveProvider(string streamUrl, Func<LiveProxyConfig>? proxyProvider = null)
     {
         this.streamUrl = streamUrl;
+        this.proxyProvider = proxyProvider ?? (() => new LiveProxyConfig());
         jitterBuffer = new BufferedWaveProvider(WaveFormat)
         {
             DiscardOnBufferOverflow = true,
             ReadFully = true,
         };
         receiveTask = Task.Run(() => ReceiveLoopAsync(cts.Token));
+    }
+
+    public void TriggerReconnect()
+    {
+        lock (reconnectLock)
+        {
+            try { attemptCts?.Cancel(); } catch { /* ignore */ }
+        }
     }
 
     public int Read(Span<byte> buffer)
@@ -105,23 +117,32 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
         {
             using var ws = new ClientWebSocket();
             ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
-            ws.Options.Proxy = WebRequest.DefaultWebProxy;
+            var proxy = proxyProvider();
+            LiveProxyHelper.ApplyToWebSocket(ws.Options, proxy);
+
+            using var localAttempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            lock (reconnectLock)
+            {
+                attemptCts = localAttempt;
+            }
+            var attemptToken = localAttempt.Token;
 
             try
             {
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(attemptToken);
                 connectCts.CancelAfter(TimeSpan.FromSeconds(10));
                 await ws.ConnectAsync(new Uri(streamUrl), connectCts.Token);
-                Log.Information("Connected listener WebSocket to {url}", streamUrl);
+                Log.Information("Connected listener WebSocket to {url} via proxy={proxy}",
+                                streamUrl, LiveProxyHelper.DescribeForLog(proxy));
                 backoffMs = 1000;
 
-                while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
+                while (ws.State == WebSocketState.Open && !attemptToken.IsCancellationRequested)
                 {
                     messageStream.SetLength(0);
                     WebSocketReceiveResult result;
                     do
                     {
-                        result = await ws.ReceiveAsync(recvBuffer, ct);
+                        result = await ws.ReceiveAsync(recvBuffer, attemptToken);
                         if (result.MessageType == WebSocketMessageType.Close) break;
                         if (result.Count > 0)
                             messageStream.Write(recvBuffer, 0, result.Count);
@@ -159,9 +180,15 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
             {
                 break;
             }
+            catch (OperationCanceledException) when (attemptToken.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                Log.Information("Listener WebSocket proxy updated; reconnecting immediately");
+                backoffMs = 1000;
+            }
             catch (Exception ex)
             {
-                Log.Warning(ex, "LiveOpus listener WebSocket error for {url}; reconnecting in {ms}ms", streamUrl, backoffMs);
+                Log.Warning(ex, "LiveOpus listener WebSocket error for {url} (proxy={proxy}); reconnecting in {ms}ms",
+                            streamUrl, LiveProxyHelper.DescribeForLog(proxy), backoffMs);
                 lock (bufferLock)
                 {
                     jitterBuffer.ClearBuffer();
@@ -170,14 +197,27 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
 
                 try
                 {
-                    await Task.Delay(backoffMs, ct);
+                    await Task.Delay(backoffMs, attemptToken);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
                     break;
                 }
+                catch (OperationCanceledException)
+                {
+                    backoffMs = 1000;
+                    continue;
+                }
 
                 backoffMs = Math.Min(backoffMs * 2, 10000);
+            }
+            finally
+            {
+                lock (reconnectLock)
+                {
+                    if (ReferenceEquals(attemptCts, localAttempt))
+                        attemptCts = null;
+                }
             }
         }
     }

@@ -21,7 +21,7 @@ public static class LiveStreamProtocol
          path.StartsWith("wss://", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// Normalizes a user-supplied relay base URL (e.g. "pulsar-music.1279583785.workers.dev",
+    /// Normalizes a user-supplied relay base URL (e.g. "your-worker.workers.dev",
     /// "https://...", or "wss://...") into a clean ws:// or wss:// base URI without trailing slash.
     /// </summary>
     public static string NormalizeBaseUrl(string raw)

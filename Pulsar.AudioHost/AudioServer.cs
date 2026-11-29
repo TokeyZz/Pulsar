@@ -85,6 +85,13 @@ public class AudioServer : IRemoteEngine, IAsyncDisposable
     public Task<LiveCaptureStatus> GetLiveCaptureStatusAsync(CancellationToken ct) =>
         Task.FromResult(liveCapture.Status);
 
+    public Task SetLiveProxyAsync(LiveProxyConfig proxy, CancellationToken ct)
+    {
+        filePlayer.SetLiveProxy(proxy);
+        liveCapture.SetLiveProxy(proxy);
+        return Task.CompletedTask;
+    }
+
     public event EventHandler<EngineSnapshot>? OnUpdated;
 
     public async ValueTask DisposeAsync()

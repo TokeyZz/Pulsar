@@ -64,13 +64,26 @@ public class Configuration : IPluginConfiguration
     public LiveTargetMode LiveTargetMode { get; set; } = LiveTargetMode.AutoMusicPlayer;
     public string LiveTargetProcessName { get; set; } = "QQMusic";
     public LiveTransportMode LiveTransportMode { get; set; } = LiveTransportMode.Relay;
-    public string LiveRelayBaseUrl { get; set; } = "wss://pulsar-music.1279583785.workers.dev";
+    public string LiveRelayBaseUrl { get; set; } = "";
     public string LiveRelayToken { get; set; } = "";
     public string LiveRoomId { get; set; } = Guid.NewGuid().ToString("N")[..8];
     public string LiveRoomKey { get; set; } = Guid.NewGuid().ToString("N")[..12];
     public string LiveDirectPublicUrl { get; set; } = "";
     public int LiveDirectListenPort { get; set; } = 17890;
     public int LiveBitrateKbps { get; set; } = 128;
+
+    // Outbound live WebSocket proxy (applies to both broadcaster publish and listener subscribe).
+    public LiveProxyMode LiveProxyMode { get; set; } = LiveProxyMode.System;
+    public string LiveProxyUrl { get; set; } = "";
+    public string LiveProxyUsername { get; set; } = "";
+    public string LiveProxyPassword { get; set; } = "";
+
+    public LiveProxyConfig BuildLiveProxyConfig() =>
+        new(
+            LiveProxyMode,
+            string.IsNullOrWhiteSpace(LiveProxyUrl) ? null : LiveProxyUrl.Trim(),
+            string.IsNullOrWhiteSpace(LiveProxyUsername) ? null : LiveProxyUsername.Trim(),
+            string.IsNullOrEmpty(LiveProxyPassword) ? null : LiveProxyPassword);
 
     public LiveCaptureSettings BuildLiveCaptureSettings()
     {
@@ -86,7 +99,8 @@ public class Configuration : IPluginConfiguration
             LiveRoomKey,
             LiveDirectPublicUrl,
             LiveDirectListenPort,
-            LiveBitrateKbps);
+            LiveBitrateKbps,
+            BuildLiveProxyConfig());
     }
 
     // The below exists just to make saving less cumbersome

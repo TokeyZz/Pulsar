@@ -22,15 +22,32 @@ internal sealed class LiveCaptureService : IAsyncDisposable
 
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly HostSmtcReader smtcReader = new();
+    private readonly object proxyReconnectLock = new();
 
     private CancellationTokenSource? sessionCts;
+    private CancellationTokenSource? relayAttemptCts;
     private Task? publishTask;
     private ProcessLoopbackCapture? capture;
     private DirectRelayServer? directServer;
     private Channel<byte[]>? outboundQueue;
     private volatile string? captureError;
+    private volatile LiveProxyConfig liveProxy = new();
 
     private volatile LiveCaptureStatus status = new(false, "Idle", null, 0, null, 128, 0, 0, 0f);
+
+    public void SetLiveProxy(LiveProxyConfig proxy)
+    {
+        var prev = liveProxy;
+        liveProxy = proxy;
+        if (prev != proxy)
+        {
+            Log.Information("Updated LiveCapture publisher proxy to {proxy}", LiveProxyHelper.DescribeForLog(proxy));
+            lock (proxyReconnectLock)
+            {
+                try { relayAttemptCts?.Cancel(); } catch { /* ignore */ }
+            }
+        }
+    }
 
     public LiveCaptureStatus Status
     {
@@ -56,6 +73,9 @@ internal sealed class LiveCaptureService : IAsyncDisposable
         try
         {
             await StopLockedAsync();
+
+            if (config.Proxy is not null)
+                liveProxy = config.Proxy;
 
             var bitrateKbps = Math.Clamp(config.BitrateKbps, 32, 320);
             var framesPerBatch = Math.Clamp(config.FramesPerBatch, 1, 20);
@@ -268,16 +288,25 @@ internal sealed class LiveCaptureService : IAsyncDisposable
         {
             using var ws = new ClientWebSocket();
             ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
-            ws.Options.Proxy = WebRequest.DefaultWebProxy;
+            var proxy = liveProxy;
+            LiveProxyHelper.ApplyToWebSocket(ws.Options, proxy);
+
+            using var localAttempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            lock (proxyReconnectLock)
+            {
+                relayAttemptCts = localAttempt;
+            }
+            var attemptToken = localAttempt.Token;
 
             try
             {
                 status = status with { State = sent == 0 ? "Connecting" : "Reconnecting" };
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(attemptToken);
                 connectCts.CancelAfter(TimeSpan.FromSeconds(10));
                 await ws.ConnectAsync(new Uri(publishUrl), connectCts.Token);
 
-                Log.Information("Connected publisher WebSocket to {url}", SanitizeUrlForLog(publishUrl));
+                Log.Information("Connected publisher WebSocket to {url} via proxy={proxy}",
+                                SanitizeUrlForLog(publishUrl), LiveProxyHelper.DescribeForLog(proxy));
                 backoffMs = 1000;
                 status = captureError is { } capErr
                              ? status with { State = "Error", Error = capErr }
@@ -287,7 +316,7 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                 while (reader.TryRead(out _)) { }
 
                 // Background receive task to detect clean server close promptly.
-                using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(attemptToken);
                 var recvTask = ReceiveCloseLoopAsync(ws, loopCts.Token);
 
                 try
@@ -316,20 +345,39 @@ internal sealed class LiveCaptureService : IAsyncDisposable
             {
                 break;
             }
+            catch (OperationCanceledException) when (attemptToken.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                Log.Information("Publisher WebSocket proxy updated; reconnecting immediately");
+                backoffMs = 1000;
+            }
             catch (Exception ex)
             {
-                Log.Warning(ex, "Relay publisher WebSocket error; retrying in {ms}ms", backoffMs);
+                Log.Warning(ex, "Relay publisher WebSocket error (proxy={proxy}); retrying in {ms}ms",
+                            LiveProxyHelper.DescribeForLog(proxy), backoffMs);
                 status = status with { State = "Reconnecting", Error = ex.Message };
                 try
                 {
-                    await Task.Delay(backoffMs, ct);
+                    await Task.Delay(backoffMs, attemptToken);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
                     break;
                 }
+                catch (OperationCanceledException)
+                {
+                    backoffMs = 1000;
+                    continue;
+                }
 
                 backoffMs = Math.Min(backoffMs * 2, 10000);
+            }
+            finally
+            {
+                lock (proxyReconnectLock)
+                {
+                    if (ReferenceEquals(relayAttemptCts, localAttempt))
+                        relayAttemptCts = null;
+                }
             }
         }
     }

@@ -34,6 +34,8 @@ public sealed class FilePlayer
 
     private readonly Task loop;
     private readonly Func<IWavePlayer> deviceFactory;
+    private volatile LiveProxyConfig liveProxy = new();
+    private volatile LiveOpusWaveProvider? activeLiveProvider;
 
     public FilePlayer() : this(DefaultDevice) { }
 
@@ -43,6 +45,17 @@ public sealed class FilePlayer
     {
         this.deviceFactory = deviceFactory;
         loop = ProcessAsync();
+    }
+
+    public void SetLiveProxy(LiveProxyConfig proxy)
+    {
+        var prev = liveProxy;
+        liveProxy = proxy;
+        if (prev != proxy)
+        {
+            Log.Information("Updated FilePlayer live stream proxy to {proxy}", LiveProxyHelper.DescribeForLog(proxy));
+            activeLiveProvider?.TriggerReconnect();
+        }
     }
 
     private static IWavePlayer DefaultDevice() => new WasapiPlayerBuilder().WithMmcssThreadPriority().Build();
@@ -216,7 +229,8 @@ public sealed class FilePlayer
 
                                 if (cmd is LoadCommand && LiveStreamProtocol.IsLiveStreamUrl(path))
                                 {
-                                    var liveProvider = new LiveOpusWaveProvider(path);
+                                    var liveProvider = new LiveOpusWaveProvider(path, () => liveProxy);
+                                    activeLiveProvider = liveProvider;
                                     streamResource = liveProvider;
                                     initialPosition = new PlaybackPosition(TimeSpan.Zero, TimeSpan.Zero);
                                     volumeProvider = new VolumeSampleProvider(liveProvider.ToSampleProvider())
@@ -225,6 +239,7 @@ public sealed class FilePlayer
                                 }
                                 else
                                 {
+                                    activeLiveProvider = null;
                                     reader = cmd is LoadBytesCommand bytes
                                                  ? AudioReaderFactory.OpenBytes(bytes.AudioData)
                                                  : AudioReaderFactory.Open(path);
@@ -359,6 +374,7 @@ public sealed class FilePlayer
 
         async Task UnloadAndReset()
         {
+            activeLiveProvider = null;
             await Unload(device, streamResource ?? reader, trackEnded, deviceStarted);
             device = null;
             streamResource = null;

@@ -36,5 +36,14 @@ public sealed class ParentWatchdog(int parentProcessId, IHostApplicationLifetime
         }
 
         lifetime.StopApplication();
+
+        // Fallback hard exit in case an audio driver or WebSocket blocks graceful host shutdown.
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            Log.Warning("Graceful shutdown timed out after parent process {pid} exited; forcing exit", parentProcessId);
+            Log.CloseAndFlush();
+            Environment.Exit(0);
+        });
     }
 }

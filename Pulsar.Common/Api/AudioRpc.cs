@@ -49,6 +49,9 @@ public partial interface IRemoteEngine
     /// <summary>Returns the current status of the live capture &amp; streaming pipeline.</summary>
     Task<LiveCaptureStatus> GetLiveCaptureStatusAsync(CancellationToken ct);
 
+    /// <summary>Configures the proxy used for outbound live WebSocket connections (publisher and listener).</summary>
+    Task SetLiveProxyAsync(LiveProxyConfig proxy, CancellationToken ct);
+
     /// <summary>
     /// Ordered engine updates. Sequence increases for the lifetime of an audio host.
     /// Natural ends and failures include the stopped state and reason in one update.
@@ -61,6 +64,20 @@ public enum LiveTransportMode
     Relay,
     DirectHost,
 }
+
+public enum LiveProxyMode
+{
+    System = 0,
+    Custom = 1,
+    Direct = 2,
+}
+
+[GenerateShape]
+public partial record LiveProxyConfig(
+    LiveProxyMode Mode = LiveProxyMode.System,
+    string? ProxyUrl = null,
+    string? Username = null,
+    string? Password = null);
 
 [GenerateShape]
 public partial record AudioProcessInfo(
@@ -79,7 +96,8 @@ public partial record LiveCaptureConfig(
     int DirectListenPort,
     string RoomId,
     int BitrateKbps = 128,
-    int FramesPerBatch = 5);
+    int FramesPerBatch = 5,
+    LiveProxyConfig? Proxy = null);
 
 [GenerateShape]
 public partial record LiveCaptureStatus(

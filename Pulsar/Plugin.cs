@@ -114,8 +114,16 @@ public sealed class Plugin : IAsyncDalamudPlugin
         Broadcast = new BroadcastManager(BroadcastEngine, Penumbra, SyncPrep, Configuration,
                                          PluginInterface.ConfigDirectory.FullName);
 
-        ListenEngine.OnReconnected += Listening.OnEngineReconnected;
-        BroadcastEngine.OnReconnected += Broadcast.OnEngineReconnected;
+        ListenEngine.OnReconnected += () =>
+        {
+            _ = PushLiveProxyAsync(ListenEngine);
+            Listening.OnEngineReconnected();
+        };
+        BroadcastEngine.OnReconnected += () =>
+        {
+            _ = PushLiveProxyAsync(BroadcastEngine);
+            Broadcast.OnEngineReconnected();
+        };
 
         Ipc = new IpcProvider(PluginInterface, Listening, Broadcast);
         Ipc.Prepare();
@@ -213,6 +221,24 @@ public sealed class Plugin : IAsyncDalamudPlugin
     private void OnCommand(string command, string args)
     {
         MainWindow.Toggle();
+    }
+
+    public void ApplyLiveProxy()
+    {
+        if (ListenEngine is not null) _ = PushLiveProxyAsync(ListenEngine);
+        if (BroadcastEngine is not null) _ = PushLiveProxyAsync(BroadcastEngine);
+    }
+
+    private async Task PushLiveProxyAsync(ReconnectingEngine engine)
+    {
+        try
+        {
+            await engine.SetLiveProxyAsync(Configuration.BuildLiveProxyConfig(), CancellationToken.None);
+        }
+        catch (System.Exception ex)
+        {
+            Log.Debug("Failed to push live proxy config to audio host: {msg}", ex.Message);
+        }
     }
 
     public void ToggleMainUi() => MainWindow.Toggle();

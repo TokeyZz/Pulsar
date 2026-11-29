@@ -129,6 +129,9 @@ public sealed class ReconnectingEngine : IRemoteEngine, IAsyncDisposable
     public Task<LiveCaptureStatus> GetLiveCaptureStatusAsync(CancellationToken ct) =>
         Live.GetLiveCaptureStatusAsync(ct);
 
+    public Task SetLiveProxyAsync(LiveProxyConfig proxy, CancellationToken ct) =>
+        Live.SetLiveProxyAsync(proxy, ct);
+
     private void TrackUpdate(EngineSnapshot update)
     {
         lock (updateLock)

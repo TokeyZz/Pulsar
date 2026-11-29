@@ -25,7 +25,8 @@ public sealed record LiveCaptureSettings(
     string RoomKey,
     string DirectPublicUrl,
     int DirectListenPort,
-    int BitrateKbps);
+    int BitrateKbps,
+    LiveProxyConfig? Proxy = null);
 
 /// <summary>
 /// IMusicSource backed by out-of-process WASAPI Process Loopback capture + Opus WebSocket streaming
@@ -149,8 +150,8 @@ public sealed class LiveCaptureSource : IMusicSource
             if (string.IsNullOrWhiteSpace(settings.RelayBaseUrl))
             {
                 lastError = L.T(
-                    "Please enter a relay server URL (e.g. wss://pulsar-music.1279583785.workers.dev).",
-                    "请先填写中继服务地址（如 wss://pulsar-music.1279583785.workers.dev）");
+                    "Please enter a relay server URL (e.g. wss://your-worker.workers.dev).",
+                    "请先填写中继服务地址（如 wss://your-worker.workers.dev）");
                 frame = null;
                 OnChanged?.Invoke();
                 return;
@@ -205,7 +206,8 @@ public sealed class LiveCaptureSource : IMusicSource
             settings.DirectListenPort,
             roomId,
             settings.BitrateKbps,
-            FramesPerBatch: 5);
+            FramesPerBatch: 5,
+            Proxy: settings.Proxy);
 
         try
         {
