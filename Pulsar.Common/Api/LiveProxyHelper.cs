@@ -83,6 +83,69 @@ public static class LiveProxyHelper
         options.Proxy = CreateWebProxy(config);
     }
 
+    public static bool HasNonDirectSystemProxy(Uri targetUri)
+    {
+        try
+        {
+            var sys = WebRequest.DefaultWebProxy;
+            if (sys is null) return false;
+            if (sys.IsBypassed(targetUri)) return false;
+            var proxyUri = sys.GetProxy(targetUri);
+            return proxyUri is not null && proxyUri != targetUri;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static async Task<(ClientWebSocket Socket, bool UsedDirectFallback)> ConnectWebSocketAsync(
+        Uri uri, LiveProxyConfig? config, TimeSpan connectTimeout, CancellationToken ct)
+    {
+        var primary = new ClientWebSocket();
+        primary.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+        ApplyToWebSocket(primary.Options, config);
+
+        try
+        {
+            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            connectCts.CancelAfter(connectTimeout);
+            await primary.ConnectAsync(uri, connectCts.Token);
+            return (primary, false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            primary.Dispose();
+            throw;
+        }
+        catch
+        {
+            primary.Dispose();
+
+            // In System mode, if a system proxy was configured (e.g. stale Clash/v2rayN port)
+            // and failed to connect, immediately fall back to direct connection.
+            var isSystemMode = config is null || config.Mode == LiveProxyMode.System;
+            if (!isSystemMode || !HasNonDirectSystemProxy(uri))
+                throw;
+
+            var direct = new ClientWebSocket();
+            direct.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+            direct.Options.Proxy = null;
+            try
+            {
+                using var fallbackCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                fallbackCts.CancelAfter(connectTimeout);
+                await direct.ConnectAsync(uri, fallbackCts.Token);
+                return (direct, true);
+            }
+            catch
+            {
+                direct.Dispose();
+                throw;
+            }
+        }
+    }
+
     public static string DescribeForLog(LiveProxyConfig? config)
     {
         if (config is null || config.Mode == LiveProxyMode.System)

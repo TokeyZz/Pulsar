@@ -115,11 +115,7 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
 
         while (!ct.IsCancellationRequested)
         {
-            using var ws = new ClientWebSocket();
-            ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
             var proxy = proxyProvider();
-            LiveProxyHelper.ApplyToWebSocket(ws.Options, proxy);
-
             using var localAttempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
             lock (reconnectLock)
             {
@@ -127,13 +123,15 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
             }
             var attemptToken = localAttempt.Token;
 
+            ClientWebSocket? ws = null;
             try
             {
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(attemptToken);
-                connectCts.CancelAfter(TimeSpan.FromSeconds(10));
-                await ws.ConnectAsync(new Uri(streamUrl), connectCts.Token);
+                var (connectedWs, usedDirectFallback) = await LiveProxyHelper.ConnectWebSocketAsync(
+                    new Uri(streamUrl), proxy, TimeSpan.FromSeconds(10), attemptToken);
+                ws = connectedWs;
                 Log.Information("Connected listener WebSocket to {url} via proxy={proxy}",
-                                streamUrl, LiveProxyHelper.DescribeForLog(proxy));
+                                streamUrl,
+                                usedDirectFallback ? "Direct(fallback)" : LiveProxyHelper.DescribeForLog(proxy));
                 backoffMs = 1000;
 
                 while (ws.State == WebSocketState.Open && !attemptToken.IsCancellationRequested)
@@ -213,6 +211,7 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
             }
             finally
             {
+                ws?.Dispose();
                 lock (reconnectLock)
                 {
                     if (ReferenceEquals(attemptCts, localAttempt))

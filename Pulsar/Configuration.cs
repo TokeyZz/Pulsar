@@ -42,8 +42,8 @@ public class Configuration : IPluginConfiguration
     public bool NotifyListeningTrackChanged { get; set; } = false;
     public bool NotifyUnsyncableBroadcast { get; set; } = true;
 
-    // Broadcast (DJ) side: the selected source. Folder and Mod share the local queue.
-    public BroadcastMode BroadcastMode { get; set; } = BroadcastMode.Folder;
+    // Broadcast (DJ) side: the selected source. Default to LiveCapture for Pulsar(EXTRA).
+    public BroadcastMode BroadcastMode { get; set; } = BroadcastMode.LiveCapture;
 
     // Broadcast (DJ) side: persisted folders to broadcast from.
     public List<string> BroadcastFolders { get; set; } = [];

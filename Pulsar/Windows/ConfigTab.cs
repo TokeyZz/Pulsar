@@ -189,7 +189,7 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
         var cfg = plugin.Configuration;
         var modeLabels = new[]
         {
-            L.T("Follow System Proxy (Recommended)", "跟随系统代理（推荐，自动适配 Clash / v2rayN）"),
+            L.T("Follow System Proxy (Auto-Direct Fallback)", "跟随系统代理（无代理/失效时自动直连）"),
             L.T("Custom Proxy (HTTP / SOCKS5)", "自定义代理（HTTP / SOCKS5）"),
             L.T("Direct (No Proxy)", "直连（不使用代理）"),
         };
@@ -321,24 +321,48 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
                     return;
                 }
 
-                using var handler = new SocketsHttpHandler
+                var usedDirectFallback = false;
+                HttpResponseMessage resp;
+                try
                 {
-                    UseProxy = proxyCfg.Mode != LiveProxyMode.Direct,
-                    Proxy = LiveProxyHelper.CreateWebProxy(proxyCfg),
-                    ConnectTimeout = TimeSpan.FromSeconds(8),
-                };
-                using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-                using var resp = await http.GetAsync(targetUrl, ct);
-                sw.Stop();
+                    using var handler = new SocketsHttpHandler
+                    {
+                        UseProxy = proxyCfg.Mode != LiveProxyMode.Direct,
+                        Proxy = LiveProxyHelper.CreateWebProxy(proxyCfg),
+                        ConnectTimeout = TimeSpan.FromSeconds(8),
+                    };
+                    using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+                    resp = await http.GetAsync(targetUrl, ct);
+                }
+                catch when (proxyCfg.Mode == LiveProxyMode.System &&
+                            Uri.TryCreate(targetUrl, UriKind.Absolute, out var parsedTarget) &&
+                            LiveProxyHelper.HasNonDirectSystemProxy(parsedTarget))
+                {
+                    using var directHandler = new SocketsHttpHandler
+                    {
+                        UseProxy = false,
+                        ConnectTimeout = TimeSpan.FromSeconds(8),
+                    };
+                    using var directHttp = new HttpClient(directHandler) { Timeout = TimeSpan.FromSeconds(10) };
+                    resp = await directHttp.GetAsync(targetUrl, ct);
+                    usedDirectFallback = true;
+                }
 
-                proxyTestOk = (int)resp.StatusCode < 500;
-                proxyTestResult = proxyTestOk
-                                      ? L.T(
-                                          $"OK: Connected to {targetLabel} (HTTP {(int)resp.StatusCode}, {sw.ElapsedMilliseconds}ms)",
-                                          $"连接成功：已连通{targetLabel}（HTTP {(int)resp.StatusCode}，延迟 {sw.ElapsedMilliseconds}ms）")
-                                      : L.T(
-                                          $"Failed: {targetLabel} returned HTTP {(int)resp.StatusCode}",
-                                          $"连接异常：{targetLabel} 返回 HTTP {(int)resp.StatusCode}");
+                using (resp)
+                {
+                    sw.Stop();
+                    var suffix = usedDirectFallback
+                                     ? L.T(" [Direct fallback]", " [已自动回退直连]")
+                                     : "";
+                    proxyTestOk = (int)resp.StatusCode < 500;
+                    proxyTestResult = proxyTestOk
+                                          ? L.T(
+                                              $"OK: Connected to {targetLabel} (HTTP {(int)resp.StatusCode}, {sw.ElapsedMilliseconds}ms){suffix}",
+                                              $"连接成功：已连通{targetLabel}（HTTP {(int)resp.StatusCode}，延迟 {sw.ElapsedMilliseconds}ms）{suffix}")
+                                          : L.T(
+                                              $"Failed: {targetLabel} returned HTTP {(int)resp.StatusCode}{suffix}",
+                                              $"连接异常：{targetLabel} 返回 HTTP {(int)resp.StatusCode}{suffix}");
+                }
             }
             catch (Exception ex)
             {

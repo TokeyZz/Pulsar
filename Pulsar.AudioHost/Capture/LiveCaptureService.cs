@@ -286,11 +286,7 @@ internal sealed class LiveCaptureService : IAsyncDisposable
 
         while (!ct.IsCancellationRequested)
         {
-            using var ws = new ClientWebSocket();
-            ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
             var proxy = liveProxy;
-            LiveProxyHelper.ApplyToWebSocket(ws.Options, proxy);
-
             using var localAttempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
             lock (proxyReconnectLock)
             {
@@ -298,15 +294,17 @@ internal sealed class LiveCaptureService : IAsyncDisposable
             }
             var attemptToken = localAttempt.Token;
 
+            ClientWebSocket? ws = null;
             try
             {
                 status = status with { State = sent == 0 ? "Connecting" : "Reconnecting" };
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(attemptToken);
-                connectCts.CancelAfter(TimeSpan.FromSeconds(10));
-                await ws.ConnectAsync(new Uri(publishUrl), connectCts.Token);
+                var (connectedWs, usedDirectFallback) = await LiveProxyHelper.ConnectWebSocketAsync(
+                    new Uri(publishUrl), proxy, TimeSpan.FromSeconds(10), attemptToken);
+                ws = connectedWs;
 
                 Log.Information("Connected publisher WebSocket to {url} via proxy={proxy}",
-                                SanitizeUrlForLog(publishUrl), LiveProxyHelper.DescribeForLog(proxy));
+                                SanitizeUrlForLog(publishUrl),
+                                usedDirectFallback ? "Direct(fallback)" : LiveProxyHelper.DescribeForLog(proxy));
                 backoffMs = 1000;
                 status = captureError is { } capErr
                              ? status with { State = "Error", Error = capErr }
@@ -373,6 +371,7 @@ internal sealed class LiveCaptureService : IAsyncDisposable
             }
             finally
             {
+                ws?.Dispose();
                 lock (proxyReconnectLock)
                 {
                     if (ReferenceEquals(relayAttemptCts, localAttempt))
