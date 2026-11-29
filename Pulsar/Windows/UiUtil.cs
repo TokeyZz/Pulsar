@@ -209,7 +209,7 @@ internal static class UiUtil
 
         ImGui.SameLine();
         var muteToggled = IconButton("mute", muted ? FontAwesomeIcon.VolumeMute : FontAwesomeIcon.VolumeUp,
-                                     muted ? "Unmute" : "Mute");
+                                     muted ? L.T("Unmute", "取消静音") : L.T("Mute", "静音"));
 
         return new FaderResult(changed, committed, muteToggled);
     }

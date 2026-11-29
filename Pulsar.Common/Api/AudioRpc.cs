@@ -37,12 +37,66 @@ public partial interface IRemoteEngine
 
     Task<EngineSnapshot> GetStateAsync(CancellationToken ct);
 
+    /// <summary>Lists running Windows audio/music processes suitable for per-process loopback capture.</summary>
+    Task<IReadOnlyList<AudioProcessInfo>> ListAudioProcessesAsync(CancellationToken ct);
+
+    /// <summary>Starts capturing a target process (or system loopback) and streaming Opus frames.</summary>
+    Task StartLiveCaptureAsync(LiveCaptureConfig config, CancellationToken ct);
+
+    /// <summary>Stops any active live capture / streaming session.</summary>
+    Task StopLiveCaptureAsync(CancellationToken ct);
+
+    /// <summary>Returns the current status of the live capture &amp; streaming pipeline.</summary>
+    Task<LiveCaptureStatus> GetLiveCaptureStatusAsync(CancellationToken ct);
+
     /// <summary>
     /// Ordered engine updates. Sequence increases for the lifetime of an audio host.
     /// Natural ends and failures include the stopped state and reason in one update.
     /// </summary>
     event EventHandler<EngineSnapshot> OnUpdated;
 }
+
+public enum LiveTransportMode
+{
+    Relay,
+    DirectHost,
+}
+
+[GenerateShape]
+public partial record AudioProcessInfo(
+    int ProcessId,
+    string ProcessName,
+    string DisplayName,
+    bool HasActiveAudioSession,
+    bool IsKnownMusicPlayer);
+
+[GenerateShape]
+public partial record LiveCaptureConfig(
+    int TargetProcessId,
+    string? TargetProcessName,
+    LiveTransportMode TransportMode,
+    string PublishUrl,
+    int DirectListenPort,
+    string RoomId,
+    int BitrateKbps = 128,
+    int FramesPerBatch = 5);
+
+[GenerateShape]
+public partial record LiveCaptureStatus(
+    bool Active,
+    string State,
+    string? Error,
+    int CapturedProcessId,
+    string? CapturedProcessName,
+    int BitrateKbps,
+    long PacketsSent,
+    int DirectSubscribers,
+    float PeakLevel,
+    string? SmtcTitle = null,
+    string? SmtcArtist = null,
+    string? SmtcAlbum = null,
+    bool SmtcIsPlaying = false,
+    float AppliedGain = 1f);
 
 [GenerateShape]
 public partial record EngineSnapshot(

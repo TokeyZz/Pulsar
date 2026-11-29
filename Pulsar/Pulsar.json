@@ -1,12 +1,13 @@
 {
-    "Author": "Drovolon",
+    "Author": "Drovolon, TokeyZz",
     "Name": "Pulsar",
-    "Punchline": "A plugin to sync sound files.",
-    "Description": "A plugin to sync sound files. /pulsar to open config. Requires a compatible sync plugin, like Lightless.",
-    "IconUrl": "https://raw.githubusercontent.com/Drovolon/Pulsar/main/Pulsar/images/icon.png",
+    "Punchline": "同步音频文件与 QQ 音乐 / 网易云音乐实时内录。",
+    "Description": "同步音频文件，并新增实时进程内录（QQ 音乐 / 网易云音乐 / 任意软件）、自动增益补偿、SMTC 实时歌名同步与简体中文界面。输入 /pulsar 打开界面，需配合 Lightless 等兼容同步插件使用。",
+    "IconUrl": "https://raw.githubusercontent.com/TokeyZz/Pulsar/main/Pulsar/images/icon.png",
     "ApplicableVersion": "any",
     "Tags": [
         "sync",
-        "music"
+        "music",
+        "live"
     ]
 }

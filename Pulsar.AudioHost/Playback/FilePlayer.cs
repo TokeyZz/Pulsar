@@ -117,7 +117,8 @@ public sealed class FilePlayer
         }
     }
 
-    private async Task Unload(IWavePlayer? device, WaveStream? reader, TaskCompletionSource? trackEnded, bool started)
+    private async Task Unload(
+        IWavePlayer? device, IDisposable? reader, TaskCompletionSource? trackEnded, bool started)
     {
         Log.Debug("Unload enter (device={device}, started={started})", device is null ? "null" : "present", started);
         if (device is null) return;
@@ -144,6 +145,7 @@ public sealed class FilePlayer
     {
         IWavePlayer? device = null;
         WaveStream? reader = null;
+        IDisposable? streamResource = null;
         VolumeSampleProvider? volumeProvider = null;
         TaskCompletionSource? trackEnded = null;
         var deviceStarted = false; // whether Play() ever ran on the current device
@@ -209,17 +211,35 @@ public sealed class FilePlayer
 
                             try
                             {
-                                reader = cmd is LoadBytesCommand bytes
-                                             ? AudioReaderFactory.OpenBytes(bytes.AudioData)
-                                             : AudioReaderFactory.Open(path);
-                                var initialPosition = ApplySeek(reader, startAt);
+                                PlaybackPosition initialPosition;
+                                IWaveProvider outputProvider;
 
-                                // audio data path is:
-                                // decoder -> Volume -> progress provider -> device
-                                volumeProvider = new VolumeSampleProvider(reader.ToSampleProvider()) { Volume = volume };
+                                if (cmd is LoadCommand && LiveStreamProtocol.IsLiveStreamUrl(path))
+                                {
+                                    var liveProvider = new LiveOpusWaveProvider(path);
+                                    streamResource = liveProvider;
+                                    initialPosition = new PlaybackPosition(TimeSpan.Zero, TimeSpan.Zero);
+                                    volumeProvider = new VolumeSampleProvider(liveProvider.ToSampleProvider())
+                                        { Volume = volume };
+                                    outputProvider = volumeProvider.ToWaveProvider();
+                                }
+                                else
+                                {
+                                    reader = cmd is LoadBytesCommand bytes
+                                                 ? AudioReaderFactory.OpenBytes(bytes.AudioData)
+                                                 : AudioReaderFactory.Open(path);
+                                    streamResource = reader;
+                                    initialPosition = ApplySeek(reader, startAt);
+
+                                    // audio data path is:
+                                    // decoder -> Volume -> progress provider -> device
+                                    volumeProvider = new VolumeSampleProvider(reader.ToSampleProvider()) { Volume = volume };
+                                    outputProvider = new ProgressProvider(volumeProvider.ToWaveProvider(), reader,
+                                                                          position => ReportPosition(playbackId, position));
+                                }
+
                                 trackEnded = BuildDevice(out device);
-                                device!.Init(new ProgressProvider(volumeProvider.ToWaveProvider(), reader,
-                                                                  position => ReportPosition(playbackId, position)));
+                                device!.Init(outputProvider);
                                 MixerIdentity.TryApply();
 
                                 PlaybackState committedState;
@@ -242,7 +262,8 @@ public sealed class FilePlayer
                                 ReportError(e, "Load failed");
                                 device?.Dispose();
                                 device = null;
-                                reader?.Dispose();
+                                streamResource?.Dispose();
+                                streamResource = null;
                                 reader = null;
                                 trackEnded = null;
                                 volumeProvider = null;
@@ -338,8 +359,9 @@ public sealed class FilePlayer
 
         async Task UnloadAndReset()
         {
-            await Unload(device, reader, trackEnded, deviceStarted);
+            await Unload(device, streamResource ?? reader, trackEnded, deviceStarted);
             device = null;
+            streamResource = null;
             reader = null;
             trackEnded = null;
             volumeProvider = null;

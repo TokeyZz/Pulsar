@@ -19,14 +19,20 @@ internal sealed class ListeningNotifier(Configuration config)
             case ListeningOutput.SilentPlaybackStarted(var name, var reason):
                 if (config.NotifyMutedPlayback)
                 {
-                    ChatNotifier.Information("Muted Playback: ", $"{name} started playing, but {SilenceReason(reason)}.");
+                    ChatNotifier.Information(
+                        L.T("Muted Playback: ", "静音播放提醒："),
+                        L.T($"{name} started playing, but {SilenceReason(reason)}.",
+                            $"{name} 已开始播歌，但{SilenceReason(reason)}。"));
                 }
 
                 break;
             case ListeningOutput.TrackChanged(var track):
                 if (config.NotifyListeningTrackChanged)
                 {
-                    ChatNotifier.Information("Now Playing: ", $"{track.SourceName} is now playing {TrackLabel(track)}.");
+                    ChatNotifier.Information(
+                        L.T("Now Playing: ", "正在播放："),
+                        L.T($"{track.SourceName} is now playing {TrackLabel(track)}.",
+                            $"{track.SourceName} 正在播放 {TrackLabel(track)}。"));
                 }
 
                 break;
@@ -36,18 +42,24 @@ internal sealed class ListeningNotifier(Configuration config)
     private void NotifyNearbyBroadcast(ListeningTrack track, NearbyBroadcastContext context)
     {
         var label = TrackLabel(track);
-        var nearby = $"{track.SourceName} is playing {label} nearby";
         var (enabled, message) = context switch
         {
-            NearbyBroadcastContext.CurrentlyBroadcasting => (config.NotifyNearbyBroadcasterWhileBroadcasting,
-                                                                $"{nearby}, but you're currently broadcasting."),
-            NearbyBroadcastContext.AutoPlayOff => (config.NotifyNearbyBroadcasterAutoPlayOff,
-                                                      $"{nearby}, but Auto-play is Off."),
-            NearbyBroadcastContext.Normal => (config.NotifyNearbyBroadcaster, $"{track.SourceName} is playing {label}."),
+            NearbyBroadcastContext.CurrentlyBroadcasting => (
+                config.NotifyNearbyBroadcasterWhileBroadcasting,
+                L.T($"{track.SourceName} is playing {label} nearby, but you're currently broadcasting.",
+                    $"附近的 {track.SourceName} 正在播放 {label}，但你当前正在播歌。")),
+            NearbyBroadcastContext.AutoPlayOff => (
+                config.NotifyNearbyBroadcasterAutoPlayOff,
+                L.T($"{track.SourceName} is playing {label} nearby, but Auto-play is Off.",
+                    $"附近的 {track.SourceName} 正在播放 {label}，但“自动收听”已关闭。")),
+            NearbyBroadcastContext.Normal => (
+                config.NotifyNearbyBroadcaster,
+                L.T($"{track.SourceName} is playing {label}.",
+                    $"附近的 {track.SourceName} 正在播放 {label}。")),
             _ => throw new ArgumentOutOfRangeException(nameof(context)),
         };
 
-        if (enabled) ChatNotifier.Information("Nearby Broadcast: ", message);
+        if (enabled) ChatNotifier.Information(L.T("Nearby Broadcast: ", "附近播歌："), message);
     }
 
     private static string TrackLabel(ListeningTrack track)
@@ -60,10 +72,10 @@ internal sealed class ListeningNotifier(Configuration config)
     private static string SilenceReason(ListeningSilenceReason reason) =>
         reason switch
         {
-            ListeningSilenceReason.MasterMuted => "your master listening volume is muted",
-            ListeningSilenceReason.PairMuted => "their listening volume is muted",
-            ListeningSilenceReason.MasterVolumeZero => "your master listening volume is set to zero",
-            ListeningSilenceReason.PairVolumeZero => "their listening volume is set to zero",
+            ListeningSilenceReason.MasterMuted => L.T("your master listening volume is muted", "你的收听总音量已静音"),
+            ListeningSilenceReason.PairMuted => L.T("their listening volume is muted", "该播主的独立音量已静音"),
+            ListeningSilenceReason.MasterVolumeZero => L.T("your master listening volume is set to zero", "你的收听总音量为 0"),
+            ListeningSilenceReason.PairVolumeZero => L.T("their listening volume is set to zero", "该播主的独立音量为 0"),
             _ => throw new ArgumentOutOfRangeException(nameof(reason)),
         };
 }

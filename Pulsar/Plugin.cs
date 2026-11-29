@@ -72,6 +72,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
     public Plugin()
     {
         Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        L.SetLanguage(Configuration.Language);
 
         MainWindow = new MainWindow(this);
         WindowSystem.AddWindow(MainWindow);
@@ -110,7 +111,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
         Penumbra = new PenumbraIntegration(PluginInterface);
         SyncPrep = new SyncPrep(new CacheManager(Path.Combine(PluginInterface.ConfigDirectory.FullName, "synccache")),
                                 Prepare);
-        Broadcast = new BroadcastManager(BroadcastEngine, Penumbra, SyncPrep, Configuration);
+        Broadcast = new BroadcastManager(BroadcastEngine, Penumbra, SyncPrep, Configuration,
+                                         PluginInterface.ConfigDirectory.FullName);
 
         ListenEngine.OnReconnected += Listening.OnEngineReconnected;
         BroadcastEngine.OnReconnected += Broadcast.OnEngineReconnected;
@@ -150,6 +152,9 @@ public sealed class Plugin : IAsyncDalamudPlugin
                 case BroadcastMode.Beefweb:
                     await Broadcast.LoadBeefweb(Configuration.BeefwebPort, Configuration.BeefwebUsername,
                                                 Configuration.BeefwebPassword, Configuration.BeefwebTransport);
+                    break;
+                case BroadcastMode.LiveCapture:
+                    await Broadcast.LoadLiveCapture(Configuration.BuildLiveCaptureSettings());
                     break;
             }
         } finally

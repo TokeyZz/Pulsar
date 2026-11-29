@@ -68,6 +68,22 @@ internal static class SyncDecider
         if (desired is null)
             return engine.Path is null ? new EngineAction.None() : new EngineAction.Stop();
 
+        // Live WebSocket Opus streams are continuous and non-seekable: connect immediately,
+        // never seek, and keep the connection uninterrupted across song metadata updates.
+        if (LiveStreamProtocol.IsLiveStreamUrl(desired.FilePath))
+        {
+            if (engine.Path != desired.FilePath)
+                return new EngineAction.Load(desired.FilePath, TimeSpan.Zero, desired.IsPlaying);
+
+            return (isPlaying: desired.IsPlaying, nowPlaying: engine.State == PlaybackState.Playing) switch
+            {
+                (true, true) => new EngineAction.None(),
+                (false, true) => new EngineAction.Pause(),
+                (true, false) => new EngineAction.Resume(),
+                (false, false) => new EngineAction.None(),
+            };
+        }
+
         // If we're already on the same cursor epoch, there's nothing to do
         if (current is not null && desired.CursorEpoch == current.CursorEpoch && desired.FilePath == current.FilePath)
             return new EngineAction.None();

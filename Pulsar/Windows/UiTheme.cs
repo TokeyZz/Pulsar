@@ -39,7 +39,12 @@ internal sealed class UiTheme : IDisposable
 
     public UiTheme(IDalamudPluginInterface pi)
     {
-        HeaderFont = pi.UiBuilder.FontAtlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Axis18));
+        // Use DalamudDefaultFont instead of Axis18 so Simplified Chinese section headers render
+        // cleanly on both Global and CN FFXIV clients without missing CJK glyphs.
+        HeaderFont = pi.UiBuilder.FontAtlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
+        {
+            tk.AddDalamudDefaultFont(-1.15f);
+        }));
 
         MediumFont = pi.UiBuilder.FontAtlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
         {

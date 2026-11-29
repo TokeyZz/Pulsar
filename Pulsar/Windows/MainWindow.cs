@@ -106,11 +106,15 @@ public class MainWindow : Window, IDisposable
         {
             if (tabs)
             {
-                DrawTab($"{FontAwesomeIcon.Headphones.ToIconString()}Listening##listening", listeningTab.Draw);
-                DrawTab($"{FontAwesomeIcon.BroadcastTower.ToIconString()}Broadcast##broadcast", broadcastTab.Draw);
-                DrawTab($"{FontAwesomeIcon.Cog.ToIconString()}Config##config", configTab.Draw);
+                DrawTab($"{FontAwesomeIcon.Headphones.ToIconString()}{L.T("Listening", "收听")}##listening",
+                        listeningTab.Draw);
+                DrawTab($"{FontAwesomeIcon.BroadcastTower.ToIconString()}{L.T("Broadcast", "播歌")}##broadcast",
+                        broadcastTab.Draw);
+                DrawTab($"{FontAwesomeIcon.Cog.ToIconString()}{L.T("Config", "设置")}##config",
+                        configTab.Draw);
                 if (plugin.Configuration.DebugMode)
-                    DrawTab($"{FontAwesomeIcon.Wrench.ToIconString()}Debug##debug", debugTab.Draw);
+                    DrawTab($"{FontAwesomeIcon.Wrench.ToIconString()}{L.T("Debug", "调试")}##debug",
+                            debugTab.Draw);
             }
         }
 

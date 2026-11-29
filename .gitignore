@@ -4,3 +4,8 @@ bin/
 *.user
 .idea
 .DS_Store
+node_modules/
+.wrangler/
+release-stage/
+Pulsar.zip
+repo.json

@@ -1,5 +1,7 @@
 using Dalamud.Configuration;
 using Pulsar.Broadcast;
+using Pulsar.Broadcast.LiveCapture;
+using Pulsar.Common.Api;
 using System;
 using System.Collections.Generic;
 using Pulsar.Broadcast.Beefweb;
@@ -10,6 +12,8 @@ namespace Pulsar;
 public class Configuration : IPluginConfiguration
 {
     public int Version { get; set; } = 0;
+
+    public UiLanguage Language { get; set; } = UiLanguage.Auto;
 
     public bool DebugMode { get; set; } = false;
     public bool DebugLoopbackEnabled { get; set; } = false;
@@ -55,6 +59,35 @@ public class Configuration : IPluginConfiguration
     public string? BeefwebUsername { get; set; } = null;
     public string? BeefwebPassword { get; set; } = null;
     public BeefwebTransport BeefwebTransport { get; set; } = BeefwebTransport.Sse;
+
+    // Broadcast (DJ) side: Live app capture (QQ Music / NetEase Cloud Music / any Windows process).
+    public LiveTargetMode LiveTargetMode { get; set; } = LiveTargetMode.AutoMusicPlayer;
+    public string LiveTargetProcessName { get; set; } = "QQMusic";
+    public LiveTransportMode LiveTransportMode { get; set; } = LiveTransportMode.Relay;
+    public string LiveRelayBaseUrl { get; set; } = "wss://pulsar-music.1279583785.workers.dev";
+    public string LiveRelayToken { get; set; } = "";
+    public string LiveRoomId { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public string LiveRoomKey { get; set; } = Guid.NewGuid().ToString("N")[..12];
+    public string LiveDirectPublicUrl { get; set; } = "";
+    public int LiveDirectListenPort { get; set; } = 17890;
+    public int LiveBitrateKbps { get; set; } = 128;
+
+    public LiveCaptureSettings BuildLiveCaptureSettings()
+    {
+        if (string.IsNullOrWhiteSpace(LiveRoomId)) LiveRoomId = Guid.NewGuid().ToString("N")[..8];
+        if (string.IsNullOrWhiteSpace(LiveRoomKey)) LiveRoomKey = Guid.NewGuid().ToString("N")[..12];
+        return new LiveCaptureSettings(
+            LiveTargetMode,
+            LiveTargetProcessName,
+            LiveTransportMode,
+            LiveRelayBaseUrl,
+            string.IsNullOrWhiteSpace(LiveRelayToken) ? null : LiveRelayToken,
+            LiveRoomId,
+            LiveRoomKey,
+            LiveDirectPublicUrl,
+            LiveDirectListenPort,
+            LiveBitrateKbps);
+    }
 
     // The below exists just to make saving less cumbersome
     public void Save()

@@ -1,0 +1,12 @@
+name = "pulsar-music"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "ROOMS", class_name = "AudioRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AudioRoom"]

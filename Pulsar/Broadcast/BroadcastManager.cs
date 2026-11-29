@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Pulsar.Broadcast.Beefweb;
+using Pulsar.Broadcast.LiveCapture;
 using Pulsar.Broadcast.Local;
 using Pulsar.Broadcast.Prepare;
 using Pulsar.Common.Api;
@@ -19,12 +20,14 @@ public enum BroadcastMode
     Folder,
     Mod,
     Beefweb,
+    LiveCapture,
 }
 
 public enum BroadcastProvider
 {
     Local,
     Beefweb,
+    LiveCapture,
 }
 
 public enum BroadcastPhase
@@ -156,6 +159,8 @@ public sealed class BroadcastManager : IAsyncDisposable
         BroadcastPlayerData? PlayerData,
         BroadcastStatusView Status);
 
+    private readonly IRemoteEngine remoteEngine;
+    private readonly string configDirectory;
     private readonly IModResolver penumbra;
     private readonly SyncPrep prep;
     private readonly PrefetchScheduler prefetch;
@@ -175,8 +180,10 @@ public sealed class BroadcastManager : IAsyncDisposable
     private volatile BrowserLoadView browserLoad = new(false, null);
     private volatile ProviderInstance currentLocal;
     private volatile ProviderInstance? currentBeefweb;
+    private volatile ProviderInstance? currentLiveCapture;
     private BroadcastProvider desiredProvider = BroadcastProvider.Local;
     private bool onAir;
+    private bool liveCaptureRunning;
     private PreparationAttempt? activeAttempt;
     private FailureState? failure;
     private CommittedBroadcast? committed;
@@ -194,13 +201,18 @@ public sealed class BroadcastManager : IAsyncDisposable
     private volatile PublishedState published = new(
         null, null, new BroadcastStatusView(BroadcastProvider.Local, null, BroadcastPhase.OffAir));
 
-    internal BroadcastManager(IRemoteEngine engine, IModResolver penumbra, SyncPrep prep, Configuration config) : this(
-        engine, penumbra, prep, config, new PrefetchTiming()) { }
+    internal BroadcastManager(
+        IRemoteEngine engine, IModResolver penumbra, SyncPrep prep, Configuration config,
+        string? configDirectory = null) : this(
+        engine, penumbra, prep, config, new PrefetchTiming(), configDirectory: configDirectory) { }
 
     internal BroadcastManager(
         IRemoteEngine engine, IModResolver penumbra, SyncPrep prep, Configuration config, PrefetchTiming prefetchTiming,
-        BroadcastRetryTiming? retryTiming = null, TimeSpan? providerDisposeTimeout = null)
+        BroadcastRetryTiming? retryTiming = null, TimeSpan? providerDisposeTimeout = null,
+        string? configDirectory = null)
     {
+        remoteEngine = engine;
+        this.configDirectory = configDirectory ?? Path.GetTempPath();
         this.penumbra = penumbra;
         this.prep = prep;
         this.config = config;
@@ -219,6 +231,7 @@ public sealed class BroadcastManager : IAsyncDisposable
 
     public LocalSource? ActiveLocalSource => currentLocal.Source as LocalSource;
     public Watcher? ActiveBeefweb => currentBeefweb?.Source as Watcher;
+    public LiveCaptureSource? ActiveLiveCapture => currentLiveCapture?.Source as LiveCaptureSource;
     public bool OnAir => published.Status.Phase != BroadcastPhase.OffAir;
     public BroadcastStatusView BroadcastStatus => published.Status;
     public BrowserLoadView BrowserLoad => browserLoad;
@@ -268,6 +281,31 @@ public sealed class BroadcastManager : IAsyncDisposable
     {
         await ReplaceProvider(BroadcastProvider.Beefweb, watcher);
         await ChangeIntent(BroadcastProvider.Beefweb, null);
+    }
+
+    public async Task LoadLiveCapture(LiveCaptureSettings settings)
+    {
+        if (ActiveLiveCapture is { } existing)
+        {
+            await existing.UpdateSettingsAsync(settings);
+            await ChangeIntent(BroadcastProvider.LiveCapture, null);
+            return;
+        }
+
+        LiveCaptureSource source;
+        try
+        {
+            source = new LiveCaptureSource(remoteEngine, configDirectory, settings);
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Error(e, "Failed to initialize live capture broadcast source");
+            return;
+        }
+
+        await ReplaceProvider(BroadcastProvider.LiveCapture, source);
+        await ChangeIntent(BroadcastProvider.LiveCapture, null);
+        _ = source.RefreshProcessesAsync();
     }
 
     public async Task LoadMod(string modDirectoryName, string? selectedGroupId = null)
@@ -423,13 +461,25 @@ public sealed class BroadcastManager : IAsyncDisposable
                 break;
             case EngineReconnected:
                 engineSession.OnEngineReconnected();
+                if (ActiveLiveCapture is { } liveCapture)
+                    _ = liveCapture.OnEngineReconnectedAsync();
                 break;
         }
 
+        SyncLiveCaptureState();
         PublishState();
         AnnounceBroadcastAudio();
         ReleaseUnusedProviders();
         return ValueTask.CompletedTask;
+    }
+
+    private void SyncLiveCaptureState()
+    {
+        var shouldRun = onAir && desiredProvider == BroadcastProvider.LiveCapture && ActiveLiveCapture is not null;
+        if (shouldRun == liveCaptureRunning) return;
+        liveCaptureRunning = shouldRun;
+        if (ActiveLiveCapture is { } live)
+            _ = live.SetBroadcastActiveAsync(shouldRun);
     }
 
     private void SelectProvider(BroadcastProvider selected)
@@ -441,9 +491,9 @@ public sealed class BroadcastManager : IAsyncDisposable
         ClearFailure();
 
         // Folder, Mod, and Mod Group share the local queue. Stop its monitor when
-        // switching to Beefweb so hidden controls do not keep playing.
+        // switching to Beefweb or LiveCapture so hidden controls do not keep playing.
         if (previous == BroadcastProvider.Local &&
-            selected == BroadcastProvider.Beefweb &&
+            selected != BroadcastProvider.Local &&
             currentLocal.Source is LocalSource local)
             local.Stop();
     }
@@ -485,14 +535,32 @@ public sealed class BroadcastManager : IAsyncDisposable
     {
         var old = CurrentProvider(kind);
         var replacement = Attach(kind, source);
-        if (kind == BroadcastProvider.Local) currentLocal = replacement;
-        else currentBeefweb = replacement;
+        switch (kind)
+        {
+            case BroadcastProvider.Local:
+                currentLocal = replacement;
+                break;
+            case BroadcastProvider.Beefweb:
+                currentBeefweb = replacement;
+                break;
+            case BroadcastProvider.LiveCapture:
+                currentLiveCapture = replacement;
+                liveCaptureRunning = false;
+                break;
+        }
+
         if (old is null) return;
         if (ReferenceEquals(activeAttempt?.Target.Provider, old)) activeAttempt = null;
     }
 
     private ProviderInstance? CurrentProvider(BroadcastProvider kind) =>
-        kind == BroadcastProvider.Local ? currentLocal : currentBeefweb;
+        kind switch
+        {
+            BroadcastProvider.Local => currentLocal,
+            BroadcastProvider.Beefweb => currentBeefweb,
+            BroadcastProvider.LiveCapture => currentLiveCapture,
+            _ => null,
+        };
 
     private ProviderInstance? DesiredProviderInstance() => CurrentProvider(desiredProvider);
 
@@ -971,6 +1039,9 @@ public sealed class BroadcastManager : IAsyncDisposable
                 AsOfUnixMs = snapshot.AsOf.ToUnixTimeMilliseconds(),
                 CursorEpoch = epoch,
                 Meta = snapshot.Meta with { ReplayGainDb = current.GainDb },
+                LiveStream = string.IsNullOrEmpty(snapshot.LiveStreamUrl)
+                                 ? null
+                                 : new LiveStreamDescriptor(snapshot.LiveStreamUrl),
             });
 
     private void ReleaseUnusedProviders()

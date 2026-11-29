@@ -1,3 +1,4 @@
+using Pulsar.AudioHost.Capture;
 using Pulsar.AudioHost.Playback;
 using Pulsar.Common.Api;
 
@@ -15,6 +16,7 @@ namespace Pulsar.AudioHost;
 public class AudioServer : IRemoteEngine, IAsyncDisposable
 {
     private readonly FilePlayer filePlayer = new();
+    private readonly LiveCaptureService liveCapture = new();
 
     public AudioServer()
     {
@@ -71,11 +73,24 @@ public class AudioServer : IRemoteEngine, IAsyncDisposable
             ObservedAt = DateTimeOffset.UtcNow,
         });
 
+    public Task<IReadOnlyList<AudioProcessInfo>> ListAudioProcessesAsync(CancellationToken ct) =>
+        Task.Run(() => AudioProcessEnumerator.ListAudioProcesses(), ct);
+
+    public Task StartLiveCaptureAsync(LiveCaptureConfig config, CancellationToken ct) =>
+        liveCapture.StartAsync(config, ct);
+
+    public Task StopLiveCaptureAsync(CancellationToken ct) =>
+        liveCapture.StopAsync(ct);
+
+    public Task<LiveCaptureStatus> GetLiveCaptureStatusAsync(CancellationToken ct) =>
+        Task.FromResult(liveCapture.Status);
+
     public event EventHandler<EngineSnapshot>? OnUpdated;
 
     public async ValueTask DisposeAsync()
     {
         GC.SuppressFinalize(this);
+        await liveCapture.DisposeAsync();
         await filePlayer.DisposeAsync();
     }
 }

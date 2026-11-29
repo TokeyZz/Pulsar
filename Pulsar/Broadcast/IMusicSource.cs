@@ -9,7 +9,8 @@ public sealed record SourceSnapshot(
     bool IsPlaying,
     TimeSpan Position,
     DateTimeOffset AsOf,
-    TrackMeta Meta);
+    TrackMeta Meta,
+    string? LiveStreamUrl = null);
 
 /// <summary>
 /// Identifies one playback state. A source creates a new instance after a load,

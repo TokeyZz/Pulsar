@@ -5,9 +5,16 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
 using Pulsar.Api;
 using Pulsar.Broadcast;
+using Pulsar.Common.Api;
 using Pulsar.Listening;
 
 namespace Pulsar.Ipc;
+
+public sealed record LiveStreamDescriptor(
+    string Url,
+    string Codec = "opus",
+    int SampleRate = 48000,
+    int Channels = 2);
 
 /// <summary>
 /// Our cursor (what is playing, and where we are). Supposed to be opaque to API consumers.
@@ -19,6 +26,7 @@ public sealed record PulsarCursor
     public long AsOfUnixMs { get; init; }
     public long CursorEpoch { get; init; }
     public TrackMeta? Meta { get; init; }
+    public LiveStreamDescriptor? LiveStream { get; init; }
 }
 
 /// <summary>
@@ -124,10 +132,14 @@ internal sealed class IpcProvider : IDisposable
                 return;
             }
 
-            Plugin.Log.Debug($"SetPlayerData[{ident:x}] updating to {currentFile}");
+            var targetPath = cursor.LiveStream is { Url: var liveUrl } && LiveStreamProtocol.IsLiveStreamUrl(liveUrl)
+                                 ? liveUrl
+                                 : currentFile;
+
+            Plugin.Log.Debug($"SetPlayerData[{ident:x}] updating to {targetPath}");
 
             listening.AddOrUpdatePair(ident, ResolveDisplayName(ident),
-                                      new PairData(currentFile, TimeSpan.FromMilliseconds(cursor.PositionMs),
+                                      new PairData(targetPath, TimeSpan.FromMilliseconds(cursor.PositionMs),
                                                    cursor.IsPlaying,
                                                    DateTimeOffset.FromUnixTimeMilliseconds(cursor.AsOfUnixMs),
                                                    cursor.CursorEpoch, cursor.Meta));

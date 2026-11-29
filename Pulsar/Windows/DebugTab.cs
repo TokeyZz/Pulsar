@@ -38,7 +38,7 @@ internal sealed class DebugTab(Plugin plugin, FileDialogManager fileDialogManage
     /// </summary>
     private void DrawMonitor()
     {
-        if (ImGui.Checkbox("Loopback broadcast locally", ref monitoring))
+        if (ImGui.Checkbox($"{L.T("Loopback broadcast locally", "本地回环播歌（单机自测收听）")}##dbgLoopback", ref monitoring))
         {
             plugin.SetDebugLoopback(monitoring);
             plugin.Configuration.DebugLoopbackEnabled = monitoring;
@@ -48,14 +48,16 @@ internal sealed class DebugTab(Plugin plugin, FileDialogManager fileDialogManage
 
     private static void DrawNotificationTester()
     {
-        ImGui.TextDisabled("Notification tester");
+        ImGui.TextDisabled(L.T("Notification tester", "聊天提醒测试"));
         ImGui.Separator();
 
-        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.InfoCircle, "Information"))
-            ChatNotifier.Information("Test information: ", "This is a test information notification.");
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.InfoCircle, L.T("Information", "普通提醒")))
+            ChatNotifier.Information(L.T("Test information: ", "测试提醒："),
+                                     L.T("This is a test information notification.", "这是一条测试普通提醒消息。"));
         ImGui.SameLine();
-        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.ExclamationTriangle, "Warning"))
-            ChatNotifier.Warning("Test warning: ", "This is a test warning notification.");
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.ExclamationTriangle, L.T("Warning", "警告提醒")))
+            ChatNotifier.Warning(L.T("Test warning: ", "测试警告："),
+                                 L.T("This is a test warning notification.", "这是一条测试警告提醒消息。"));
 
         ImGui.Spacing();
     }

@@ -525,9 +525,14 @@ public class ListeningManager : IAsyncDisposable
             sourceId != appliedSourceId ||
             previousData is null ||
             appliedData is null ||
-            previousData.FilePath == appliedData.FilePath ||
             !pairs.TryGetValue(sourceId, out var pair))
             return;
+
+        var pathChanged = previousData.FilePath != appliedData.FilePath;
+        var liveTitleChanged = LiveStreamProtocol.IsLiveStreamUrl(appliedData.FilePath) &&
+                               !string.Equals(previousData.Meta?.DisplayName, appliedData.Meta?.DisplayName,
+                                              StringComparison.Ordinal);
+        if (!pathChanged && !liveTitleChanged) return;
 
         outputs.Writer.TryWrite(new ListeningOutput.TrackChanged(Track(PairName(sourceId, pair), appliedData)));
     }
@@ -637,6 +642,10 @@ public class ListeningManager : IAsyncDisposable
                     return id;
             return null;
         }
+
+        // When Debug Loopback is explicitly enabled, auto-listen to it even while broadcasting.
+        if (pairs.ContainsKey(ulong.MaxValue))
+            return ulong.MaxValue;
 
         if (broadcasting || !autoPlay) return null;
         return autoplaySourceId is { } current && pairs.ContainsKey(current) ? current : null;

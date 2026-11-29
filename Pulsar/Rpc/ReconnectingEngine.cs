@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using NAudio.Wave;
@@ -115,6 +116,18 @@ public sealed class ReconnectingEngine : IRemoteEngine, IAsyncDisposable
         TrackUpdate(update);
         return update;
     }
+
+    public Task<IReadOnlyList<AudioProcessInfo>> ListAudioProcessesAsync(CancellationToken ct) =>
+        Live.ListAudioProcessesAsync(ct);
+
+    public Task StartLiveCaptureAsync(LiveCaptureConfig config, CancellationToken ct) =>
+        Live.StartLiveCaptureAsync(config, ct);
+
+    public Task StopLiveCaptureAsync(CancellationToken ct) =>
+        Live.StopLiveCaptureAsync(ct);
+
+    public Task<LiveCaptureStatus> GetLiveCaptureStatusAsync(CancellationToken ct) =>
+        Live.GetLiveCaptureStatusAsync(ct);
 
     private void TrackUpdate(EngineSnapshot update)
     {

@@ -12,15 +12,37 @@ using Dalamud.Interface.Utility.Raii;
 using NAudio.Wave;
 using Pulsar.Broadcast;
 using Pulsar.Broadcast.Beefweb;
+using Pulsar.Broadcast.LiveCapture;
 using Pulsar.Broadcast.Local;
+using Pulsar.Common.Api;
 using Pulsar.Playback;
 
 namespace Pulsar.Windows;
 
 internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogManager, UiTheme theme)
 {
-    private static readonly string[] ModeLabels =
-        ["Play a folder", "Play files from a Penumbra mod", "Local player (Foobar2000 or DeaDBeeF via beefweb API)"];
+    private static string[] GetModeLabels() =>
+    [
+        L.T("Play a folder", "播放本地文件夹"),
+        L.T("Play files from a Penumbra mod", "播放 Penumbra Mod 音频"),
+        L.T("Local player (Foobar2000 or DeaDBeeF via beefweb API)", "本地播放器（Foobar2000 / DeaDBeeF · Beefweb）"),
+        L.T("Live App Capture (QQ Music / NetEase / Process)", "实时内录（QQ 音乐 / 网易云 / 任意进程）"),
+    ];
+
+    private static string[] GetLiveTargetModeLabels() =>
+    [
+        L.T("Auto (QQ Music / NetEase Cloud Music)", "自动识别（QQ 音乐 / 网易云音乐）"),
+        L.T("Specific Process (Per-App Loopback)", "指定进程（单软件精准内录）"),
+        L.T("System Loopback (All PC Audio)", "系统全局内录（包含全部电脑声音）"),
+    ];
+
+    private static string[] GetLiveTransportModeLabels() =>
+    [
+        L.T("Relay Server (Cloudflare Worker / VPS)", "中继服务器（Cloudflare Worker / VPS）"),
+        L.T("Direct Host (LAN / IPv6 / Tailscale / cloudflared)", "本机直连（局域网 / IPv6 / Tailscale / cloudflared）"),
+    ];
+
+    private static readonly int[] LiveBitrateOptions = [96, 128, 160, 192];
 
     private BroadcastMode mode = plugin.Configuration.BroadcastMode;
 
@@ -49,15 +71,16 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
     public void Draw()
     {
-        UiUtil.SectionHeader(theme, "SOURCE");
+        UiUtil.SectionHeader(theme, L.T("SOURCE", "播歌来源"));
 
+        var modeLabels = GetModeLabels();
         ImGui.SetNextItemWidth(-1f);
-        if (ImGui.BeginCombo("##source", ModeLabels[(int)mode]))
+        if (ImGui.BeginCombo("##source", modeLabels[(int)mode]))
         {
-            for (var i = 0; i < ModeLabels.Length; i++)
+            for (var i = 0; i < modeLabels.Length; i++)
             {
                 var selected = i == (int)mode;
-                if (ImGui.Selectable(ModeLabels[i], selected) && !selected)
+                if (ImGui.Selectable($"{modeLabels[i]}##mode{i}", selected) && !selected)
                 {
                     mode = (BroadcastMode)i;
                     plugin.Configuration.BroadcastMode = mode;
@@ -82,6 +105,9 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             case BroadcastMode.Beefweb:
                 DrawBeefweb();
                 break;
+            case BroadcastMode.LiveCapture:
+                DrawLiveCapture();
+                break;
         }
     }
 
@@ -102,51 +128,324 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             case BroadcastMode.Beefweb:
                 ReloadBeefweb();
                 break;
+            case BroadcastMode.LiveCapture:
+                ReloadLiveCapture();
+                break;
         }
     }
 
     private void DrawOnAir()
     {
-        UiUtil.SectionHeader(theme, "BROADCAST");
+        UiUtil.SectionHeader(theme, L.T("BROADCAST", "播歌状态"));
         var broadcast = plugin.Broadcast;
         var onAir = broadcast?.OnAir ?? false;
-        if (ImGui.Checkbox("On Air", ref onAir)) broadcast?.SetOnAir(onAir);
+        if (ImGui.Checkbox($"{L.T("On Air", "开启播歌")}##onAir", ref onAir)) broadcast?.SetOnAir(onAir);
 
         ImGui.SameLine();
         var status = broadcast?.BroadcastStatus;
         var text = status switch
         {
-            null => "Not ready.",
-            { Phase: BroadcastPhase.OffAir } => "Not currently broadcasting",
-            { Phase: BroadcastPhase.Failed, LiveProvider: { } live } =>
+            null => L.T("Not ready.", "尚未就绪。"),
+            { Phase: BroadcastPhase.OffAir } => L.T("Not currently broadcasting", "当前未开启播歌"),
+            { Phase: BroadcastPhase.Failed, LiveProvider: { } live } => L.T(
                 $"Couldn't prepare {ProviderLabel(status.DesiredProvider)}; still broadcasting from {ProviderLabel(live)}.",
-            { Phase: BroadcastPhase.Failed } => $"Track preparation for {ProviderLabel(status.DesiredProvider)} failed.",
-            { Phase: BroadcastPhase.Retrying, LiveProvider: { } live } =>
+                $"无法准备 {ProviderLabel(status.DesiredProvider)}，仍在播送 {ProviderLabel(live)}。"),
+            { Phase: BroadcastPhase.Failed } => L.T(
+                $"Track preparation for {ProviderLabel(status.DesiredProvider)} failed.",
+                $"{ProviderLabel(status.DesiredProvider)} 音频准备失败。"),
+            { Phase: BroadcastPhase.Retrying, LiveProvider: { } live } => L.T(
                 $"Retrying {ProviderLabel(status.DesiredProvider)}; still broadcasting from {ProviderLabel(live)}.",
-            { Phase: BroadcastPhase.Retrying } => $"Retrying {ProviderLabel(status.DesiredProvider)}...",
-            { Phase: BroadcastPhase.Switching, LiveProvider: { } live } =>
+                $"正在重试 {ProviderLabel(status.DesiredProvider)}，仍在播送 {ProviderLabel(live)}。"),
+            { Phase: BroadcastPhase.Retrying } => L.T(
+                $"Retrying {ProviderLabel(status.DesiredProvider)}...",
+                $"正在重试 {ProviderLabel(status.DesiredProvider)}..."),
+            { Phase: BroadcastPhase.Switching, LiveProvider: { } live } => L.T(
                 $"Broadcasting from {ProviderLabel(live)}; switching to {ProviderLabel(status.DesiredProvider)}...",
-            { Phase: BroadcastPhase.Live, LiveProvider: { } live } => $"Broadcasting from {ProviderLabel(live)}.",
-            { Phase: BroadcastPhase.Starting, LiveProvider: null } => $"Starting... (make sure you're playing something below)",
-            _ => $"Enabling...",
+                $"正在播送 {ProviderLabel(live)}，切换到 {ProviderLabel(status.DesiredProvider)} 中..."),
+            { Phase: BroadcastPhase.Live, LiveProvider: { } live } => L.T(
+                $"Broadcasting from {ProviderLabel(live)}.",
+                $"正在播歌：{ProviderLabel(live)}"),
+            { Phase: BroadcastPhase.Starting, LiveProvider: null } => L.T(
+                "Starting... (make sure you're playing something below)",
+                "启动中...（请确保音乐播放器正在播放）"),
+            _ => L.T("Enabling...", "正在启用..."),
         };
         ImGui.TextDisabled(text);
         if (status is { Phase: BroadcastPhase.Failed })
         {
             ImGui.SameLine();
-            if (ImGui.SmallButton("Retry##broadcast-handoff"))
+            if (ImGui.SmallButton($"{L.T("Retry", "重试")}##broadcast-handoff"))
                 broadcast?.RetryHandoff();
         }
     }
 
     private static string ProviderLabel(BroadcastProvider provider) =>
-        provider == BroadcastProvider.Local ? "Pulsar queue" : "Beefweb";
+        provider switch
+        {
+            BroadcastProvider.Local => L.T("Pulsar queue", "本地队列"),
+            BroadcastProvider.Beefweb => "Beefweb",
+            BroadcastProvider.LiveCapture => L.T("Live Capture", "实时内录"),
+            _ => provider.ToString(),
+        };
+
+    private void ReloadLiveCapture()
+    {
+        var cfg = plugin.Configuration;
+        _ = plugin.Broadcast?.LoadLiveCapture(cfg.BuildLiveCaptureSettings());
+    }
+
+    private void DrawLiveCapture()
+    {
+        using var scroll = ImRaii.Child("##live-capture-scroll");
+        if (!scroll) return;
+
+        var cfg = plugin.Configuration;
+        var source = plugin.Broadcast?.ActiveLiveCapture;
+        var dirty = false;
+
+        UiUtil.SectionHeader(theme, L.T("CAPTURE TARGET", "音频采集目标"));
+
+        var targetLabels = GetLiveTargetModeLabels();
+        var targetModeIdx = (int)cfg.LiveTargetMode;
+        ImGui.SetNextItemWidth(-1f);
+        if (ImGui.Combo("##liveTargetMode", ref targetModeIdx, targetLabels, targetLabels.Length))
+        {
+            cfg.LiveTargetMode = (LiveTargetMode)targetModeIdx;
+            dirty = true;
+        }
+
+        if (cfg.LiveTargetMode == LiveTargetMode.SpecificProcess)
+        {
+            var procs = source?.Processes ?? [];
+            var currentLabel = cfg.LiveTargetProcessName;
+            foreach (var p in procs)
+            {
+                if (string.Equals(p.ProcessName, cfg.LiveTargetProcessName, StringComparison.OrdinalIgnoreCase))
+                {
+                    currentLabel = p.HasActiveAudioSession
+                                       ? $"{p.DisplayName} {L.T("[Audio]", "[有声音]")}"
+                                       : p.DisplayName;
+                    break;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(currentLabel)) currentLabel = L.T("(Select a process)", "（请选择进程）");
+
+            var refreshWidth = ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.X;
+            ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - refreshWidth);
+            if (ImGui.BeginCombo("##liveProcess", currentLabel))
+            {
+                if (procs.Count == 0)
+                {
+                    ImGui.TextDisabled(L.T("No audio processes detected. Click refresh.", "未检测到发声进程，请点击右侧刷新。"));
+                }
+                else
+                {
+                    foreach (var p in procs)
+                    {
+                        var label = p.HasActiveAudioSession
+                                        ? $"{p.DisplayName} {L.T("[Audio]", "[有声音]")} (PID {p.ProcessId})"
+                                        : $"{p.DisplayName} (PID {p.ProcessId})";
+                        var isSel = string.Equals(p.ProcessName, cfg.LiveTargetProcessName,
+                                                  StringComparison.OrdinalIgnoreCase);
+                        if (ImGui.Selectable($"{label}##pid{p.ProcessId}", isSel))
+                        {
+                            cfg.LiveTargetProcessName = p.ProcessName;
+                            dirty = true;
+                        }
+                    }
+                }
+
+                ImGui.EndCombo();
+            }
+
+            ImGui.SameLine();
+            if (UiUtil.IconButton("liveRefreshProcs", FontAwesomeIcon.Sync, L.T("Refresh process list", "刷新进程列表")))
+                if (source is not null)
+                    _ = source.RefreshProcessesAsync();
+        }
+        else if (cfg.LiveTargetMode == LiveTargetMode.AutoMusicPlayer)
+        {
+            ImGui.TextWrapped(L.T(
+                "Automatically captures QQ Music / NetEase Cloud Music and follows song titles via Windows SMTC.",
+                "自动内录 QQ 音乐 / 网易云音乐声音（不混入游戏音效和语音），并通过 Windows SMTC 自动同步歌名。"));
+        }
+        else
+        {
+            ImGui.TextWrapped(L.T(
+                "Captures all default Windows playback audio (includes game sound and voice chat).",
+                "录制系统默认输出设备的全部声音（会包含游戏声音和语音聊天，建议仅作兜底）。"));
+        }
+
+        UiUtil.SectionHeader(theme, L.T("STREAM TRANSPORT", "实时流传输"));
+
+        var transportLabels = GetLiveTransportModeLabels();
+        var transportIdx = (int)cfg.LiveTransportMode;
+        ImGui.SetNextItemWidth(-1f);
+        if (ImGui.Combo("##liveTransportMode", ref transportIdx, transportLabels, transportLabels.Length))
+        {
+            cfg.LiveTransportMode = (LiveTransportMode)transportIdx;
+            dirty = true;
+        }
+
+        if (cfg.LiveTransportMode == LiveTransportMode.Relay)
+        {
+            var relayUrl = cfg.LiveRelayBaseUrl ?? "";
+            ImGui.SetNextItemWidth(-1f);
+            if (ImGui.InputTextWithHint("##liveRelayUrl", "wss://pulsar-music.1279583785.workers.dev", ref relayUrl, 256))
+            {
+                cfg.LiveRelayBaseUrl = relayUrl;
+                cfg.Save();
+            }
+
+            var relayToken = cfg.LiveRelayToken ?? "";
+            ImGui.SetNextItemWidth(-1f);
+            if (ImGui.InputTextWithHint(
+                    "##liveRelayToken",
+                    L.T("Optional Relay Token (if RELAY_TOKEN secret is set)", "可选：推流密码（若中继设置了 RELAY_TOKEN）"),
+                    ref relayToken, 128, ImGuiInputTextFlags.Password))
+            {
+                cfg.LiveRelayToken = relayToken;
+                cfg.Save();
+            }
+        }
+        else
+        {
+            var port = cfg.LiveDirectListenPort;
+            ImGui.SetNextItemWidth(120f * ImGuiHelpers.GlobalScale);
+            if (ImGui.InputInt($"{L.T("Listen Port", "本机监听端口")}##liveDirectPort", ref port))
+            {
+                cfg.LiveDirectListenPort = Math.Clamp(port, 1024, 65535);
+                cfg.Save();
+            }
+
+            var pubUrl = cfg.LiveDirectPublicUrl ?? "";
+            ImGui.SetNextItemWidth(-1f);
+            if (ImGui.InputTextWithHint(
+                    "##liveDirectPubUrl",
+                    L.T("Public base URL for listeners (e.g. wss://xxx.trycloudflare.com or ws://[ipv6]:17890)",
+                        "听众可访问的地址（例如 wss://xxx.trycloudflare.com 或 ws://[IPv6]:17890）"),
+                    ref pubUrl, 256))
+            {
+                cfg.LiveDirectPublicUrl = pubUrl;
+                cfg.Save();
+            }
+        }
+
+        var roomId = cfg.LiveRoomId ?? "";
+        var regenBtnW = 90f * ImGuiHelpers.GlobalScale;
+        ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - regenBtnW - ImGui.GetStyle().ItemSpacing.X);
+        if (ImGui.InputTextWithHint("##liveRoomId", L.T("Room ID", "房间号"), ref roomId, 64))
+        {
+            cfg.LiveRoomId = roomId;
+            cfg.Save();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button($"{L.T("New Room", "随机房间")}##liveNewRoom", new Vector2(regenBtnW, 0)))
+        {
+            cfg.LiveRoomId = Guid.NewGuid().ToString("N")[..8];
+            cfg.LiveRoomKey = Guid.NewGuid().ToString("N")[..12];
+            dirty = true;
+        }
+
+        var bitrateIdx = Array.IndexOf(LiveBitrateOptions, cfg.LiveBitrateKbps);
+        if (bitrateIdx < 0) bitrateIdx = 1;
+        var bitrateLabels = new[]
+        {
+            "96 kbps",
+            L.T("128 kbps (Recommended)", "128 kbps（推荐）"),
+            "160 kbps",
+            "192 kbps",
+        };
+        ImGui.SetNextItemWidth(200f * ImGuiHelpers.GlobalScale);
+        if (ImGui.Combo($"{L.T("Opus Bitrate", "Opus 码率")}##liveBitrate", ref bitrateIdx, bitrateLabels, bitrateLabels.Length))
+        {
+            cfg.LiveBitrateKbps = LiveBitrateOptions[bitrateIdx];
+            dirty = true;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button($"{L.T("Apply Settings", "应用配置")}##liveApply"))
+            dirty = true;
+
+        if (dirty)
+        {
+            cfg.Save();
+            ReloadLiveCapture();
+        }
+
+        UiUtil.SectionHeader(theme, L.T("LIVE STATUS", "实时状态"));
+
+        if (source is null)
+        {
+            ImGui.TextDisabled(L.T("Live Capture source not initialized.", "实时内录模块尚未初始化。"));
+            return;
+        }
+
+        var st = source.HostStatus;
+        var stateColor = st.State switch
+        {
+            "Streaming" => new Vector4(0.3f, 0.85f, 0.45f, 1f),
+            "Connecting" or "Reconnecting" => new Vector4(0.95f, 0.75f, 0.25f, 1f),
+            "Error" => new Vector4(0.95f, 0.35f, 0.35f, 1f),
+            _ => new Vector4(0.65f, 0.65f, 0.65f, 1f),
+        };
+        var stateLabel = st.State switch
+        {
+            "Streaming" => L.T("Streaming", "正在推流"),
+            "Connecting" => L.T("Connecting", "正在连接"),
+            "Reconnecting" => L.T("Reconnecting", "重连中"),
+            "Error" => L.T("Error", "出错"),
+            _ => L.T("Idle", "未启动"),
+        };
+
+        ImGui.TextColored(stateColor, $"{L.T("Status", "状态")}: {stateLabel}");
+        if (!string.IsNullOrEmpty(st.CapturedProcessName))
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled($"| {L.T("App", "采集应用")}: {st.CapturedProcessName} (PID {st.CapturedProcessId})");
+        }
+
+        if (st.Active)
+        {
+            var extra = cfg.LiveTransportMode == LiveTransportMode.DirectHost
+                            ? $" | {L.T("Direct Listeners", "直连听众")}: {st.DirectSubscribers}"
+                            : "";
+            var gainText = st.AppliedGain > 1.05f ? $" | {L.T("AutoGain", "自动增益")}: x{st.AppliedGain:F1}" : "";
+            ImGui.TextDisabled($"Opus {st.BitrateKbps} kbps | {L.T("Packets Sent", "已发送包数")}: {st.PacketsSent}{gainText}{extra}");
+            var meter = st.PeakLevel > 0.0002f ? Math.Clamp(MathF.Pow(st.PeakLevel, 0.45f), 0f, 1f) : 0f;
+            ImGui.ProgressBar(meter, new Vector2(-1f, 8f * ImGuiHelpers.GlobalScale), "");
+        }
+
+        if (source.CurrentSmtcTrack is { } smtcTrack && !string.IsNullOrWhiteSpace(smtcTrack.DisplayName))
+        {
+            var playTag = smtcTrack.IsPlaying ? L.T("Playing", "播放中") : L.T("Paused", "已暂停");
+            ImGui.TextWrapped($"{L.T("SMTC", "当前曲目")} ({playTag}): {smtcTrack.DisplayName}");
+        }
+        else
+        {
+            ImGui.TextDisabled(L.T("SMTC: No media title detected yet (audio still streams).",
+                                   "尚未检测到曲目标题（不影响音频正常推流）。"));
+        }
+
+        var err = source.LastError ?? st.Error;
+        if (!string.IsNullOrWhiteSpace(err))
+            ImGui.TextColored(new Vector4(0.95f, 0.4f, 0.4f, 1f), $"{L.T("Error", "错误")}: {err}");
+
+        if (!string.IsNullOrWhiteSpace(source.ActiveSubscribeUrl))
+        {
+            ImGui.TextDisabled($"{L.T("Stream URL", "听众流地址")}: {source.ActiveSubscribeUrl}");
+            if (ImGui.SmallButton($"{L.T("Copy Stream URL", "复制流地址")}##liveCopyUrl"))
+                ImGui.SetClipboardText(source.ActiveSubscribeUrl);
+        }
+    }
 
     private void DrawFolder()
     {
-        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.FolderOpen, "Select Folder"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.FolderOpen, L.T("Select Folder", "选择文件夹")))
         {
-            fileDialogManager.OpenFolderDialog("Select a music folder", (success, dir) =>
+            fileDialogManager.OpenFolderDialog(L.T("Select a music folder", "选择音乐文件夹"), (success, dir) =>
             {
                 if (!success) return;
                 plugin.Configuration.BroadcastFolders = [dir];
@@ -156,13 +455,13 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         }
 
         ImGui.SameLine();
-        if (UiUtil.IconButton("folderrefresh", FontAwesomeIcon.Sync, "Refresh"))
+        if (UiUtil.IconButton("folderrefresh", FontAwesomeIcon.Sync, L.T("Refresh", "刷新")))
             if (plugin.Broadcast?.ActiveLocalSource is { } source)
                 _ = source.Rescan();
 
         var savedFolder = plugin.Configuration.BroadcastFolders.Count > 0 ? plugin.Configuration.BroadcastFolders[0] : null;
         ImGui.SameLine();
-        ImGui.TextDisabled(savedFolder ?? "(no folder)");
+        ImGui.TextDisabled(savedFolder ?? L.T("(no folder)", "（未选择文件夹）"));
 
         DrawBrowserStatus();
         DrawPlayer();
@@ -172,7 +471,8 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
     {
         if (plugin.Penumbra?.IsAvailable is false or null)
         {
-            ImGui.TextDisabled("Penumbra isn't installed or hasn't finished loading.");
+            ImGui.TextDisabled(L.T("Penumbra isn't installed or hasn't finished loading.",
+                                   "未安装 Penumbra 或尚未加载完成。"));
             mods = null;
             return;
         }
@@ -181,9 +481,9 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
         var selectedDir = plugin.Configuration.BroadcastMod;
         var current = selectedDir is null ? null : mods.FirstOrDefault(m => m.DirectoryName == selectedDir);
-        var preview = current?.Name ?? selectedDir ?? "(no mod selected)";
+        var preview = current?.Name ?? selectedDir ?? L.T("(no mod selected)", "（未选择 Mod）");
 
-        if (UiUtil.IconButton("modrefresh", FontAwesomeIcon.Sync, "Refresh"))
+        if (UiUtil.IconButton("modrefresh", FontAwesomeIcon.Sync, L.T("Refresh", "刷新")))
         {
             mods = plugin.Penumbra.GetMods();
             if (plugin.Broadcast?.ActiveLocalSource is { ModDirectoryName: not null } source)
@@ -210,9 +510,10 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
     private void DrawBrowserStatus()
     {
         var status = plugin.Broadcast?.BrowserLoad;
-        if (status is { Loading: true }) ImGui.TextDisabled("Loading library...");
+        if (status is { Loading: true }) ImGui.TextDisabled(L.T("Loading library...", "正在扫描曲库..."));
         else if (status?.Error is { } error)
-            ImGui.TextColored(new Vector4(0.85f, 0.25f, 0.25f, 1f), $"Library load failed: {error}");
+            ImGui.TextColored(new Vector4(0.85f, 0.25f, 0.25f, 1f),
+                              L.T($"Library load failed: {error}", $"曲库加载失败：{error}"));
     }
 
     private void DrawModGroup(string? selectedMod)
@@ -273,7 +574,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
     private void DrawBeefwebConfig()
     {
-        UiUtil.SectionHeader(theme, "CONFIG");
+        UiUtil.SectionHeader(theme, L.T("CONFIG", "连接配置"));
 
         var c = plugin.Configuration;
         var status = plugin.Broadcast?.ActiveBeefweb?.Status;
@@ -283,17 +584,19 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         UiUtil.IconColored(FontAwesomeIcon.Circle, col);
         ImGui.SameLine();
         if (connected)
-            ImGui.TextUnformatted($"Connected to localhost:{c.BeefwebPort}");
+            ImGui.TextUnformatted(L.T($"Connected to localhost:{c.BeefwebPort}", $"已连接到 localhost:{c.BeefwebPort}"));
         else
         {
-            ImGui.TextUnformatted("Not detected.");
-            ImGui.TextDisabled($"Is foobar2000/DeaDBeeF running on localhost:{c.BeefwebPort}?");
-            ImGui.TextDisabled($"(Reminder: beefweb component must be installed. See setup guide.)");
+            ImGui.TextUnformatted(L.T("Not detected.", "未检测到播放器。"));
+            ImGui.TextDisabled(L.T($"Is foobar2000/DeaDBeeF running on localhost:{c.BeefwebPort}?",
+                                   $"请确认 foobar2000/DeaDBeeF 是否运行在 localhost:{c.BeefwebPort}？"));
+            ImGui.TextDisabled(L.T("(Reminder: beefweb component must be installed. See setup guide.)",
+                                   "（提示：需先在播放器中安装 beefweb 插件）"));
         }
 
         var port = c.BeefwebPort;
         ImGui.SetNextItemWidth(50f * ImGuiHelpers.GlobalScale);
-        if (ImGui.InputInt("Port", ref port))
+        if (ImGui.InputInt($"{L.T("Port", "端口")}##bwPort", ref port))
             c.BeefwebPort = Math.Clamp(port, 1, 65535);
         if (ImGui.IsItemDeactivatedAfterEdit())
         {
@@ -301,21 +604,22 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             ReloadBeefweb();
         }
 
-        if (ImGui.TreeNode("Advanced"))
+        if (ImGui.TreeNode($"{L.T("Advanced", "高级选项")}##bwAdv"))
         {
             var user = c.BeefwebUsername ?? "";
             var pass = c.BeefwebPassword ?? "";
             var reload = false;
             ImGui.SetNextItemWidth(200f * ImGuiHelpers.GlobalScale);
-            if (ImGui.InputText("Username", ref user, 128)) c.BeefwebUsername = user.Length == 0 ? null : user;
+            if (ImGui.InputText($"{L.T("Username", "用户名")}##bwUser", ref user, 128))
+                c.BeefwebUsername = user.Length == 0 ? null : user;
             if (ImGui.IsItemDeactivatedAfterEdit()) reload = true;
             ImGui.SetNextItemWidth(200f * ImGuiHelpers.GlobalScale);
-            if (ImGui.InputText("Password", ref pass, 128, ImGuiInputTextFlags.Password))
+            if (ImGui.InputText($"{L.T("Password", "密码")}##bwPass", ref pass, 128, ImGuiInputTextFlags.Password))
                 c.BeefwebPassword = pass.Length == 0 ? null : pass;
             if (ImGui.IsItemDeactivatedAfterEdit()) reload = true;
 
             var sse = c.BeefwebTransport == BeefwebTransport.Sse;
-            if (ImGui.Checkbox("Use SSE (recommended)", ref sse))
+            if (ImGui.Checkbox($"{L.T("Use SSE (recommended)", "使用 SSE 推送（推荐）")}##bwSse", ref sse))
             {
                 c.BeefwebTransport = sse ? BeefwebTransport.Sse : BeefwebTransport.Polling;
                 reload = true;
@@ -335,7 +639,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
     {
         if (plugin.Broadcast?.ActiveBeefweb?.Status.Connected != true) return;
 
-        UiUtil.SectionHeader(theme, "CONTROLS");
+        UiUtil.SectionHeader(theme, L.T("CONTROLS", "播放控制"));
 
         var snap = plugin.Broadcast?.ActiveBeefweb?.Current;
         var uns = plugin.Broadcast?.ActiveBeefweb?.Status.Unsyncable;
@@ -343,12 +647,13 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         {
             var reason = uns.Reason switch
             {
-                UnsyncableReason.InternetRadio => "internet radio",
-                UnsyncableReason.CdAudio => "CD audio",
-                UnsyncableReason.Archive => "inside an archive",
-                _ => "not a local file",
+                UnsyncableReason.InternetRadio => L.T("internet radio", "网络电台"),
+                UnsyncableReason.CdAudio => L.T("CD audio", "CD 音轨"),
+                UnsyncableReason.Archive => L.T("inside an archive", "压缩包内文件"),
+                _ => L.T("not a local file", "非本地文件"),
             };
-            UiUtil.NowPlaying(theme, FontAwesomeIcon.ExclamationTriangle, $"Can't sync '{uns.Track}' ({reason})");
+            UiUtil.NowPlaying(theme, FontAwesomeIcon.ExclamationTriangle,
+                              L.T($"Can't sync '{uns.Track}' ({reason})", $"无法同步“{uns.Track}”（{reason}）"));
         }
         else
             DrawNowPlaying(snap);
@@ -360,15 +665,17 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         {
             var playing = snap is { IsPlaying: true };
             if (UiUtil.IconButton("bwplay", playing ? FontAwesomeIcon.Pause : FontAwesomeIcon.Play,
-                                  playing ? "Pause" : "Play"))
+                                  playing ? L.T("Pause", "暂停") : L.T("Play", "播放")))
                 plugin.Broadcast?.ActiveBeefweb?.TogglePlay();
             ImGui.SameLine();
-            if (UiUtil.IconButton("bwstop", FontAwesomeIcon.Stop, "Stop")) plugin.Broadcast?.ActiveBeefweb?.StopPlayback();
+            if (UiUtil.IconButton("bwstop", FontAwesomeIcon.Stop, L.T("Stop", "停止")))
+                plugin.Broadcast?.ActiveBeefweb?.StopPlayback();
             ImGui.SameLine();
-            if (UiUtil.IconButton("bwprev", FontAwesomeIcon.Backward, "Previous"))
+            if (UiUtil.IconButton("bwprev", FontAwesomeIcon.Backward, L.T("Previous", "上一首")))
                 plugin.Broadcast?.ActiveBeefweb?.Previous();
             ImGui.SameLine();
-            if (UiUtil.IconButton("bwnext", FontAwesomeIcon.Forward, "Next")) plugin.Broadcast?.ActiveBeefweb?.Next();
+            if (UiUtil.IconButton("bwnext", FontAwesomeIcon.Forward, L.T("Next", "下一首")))
+                plugin.Broadcast?.ActiveBeefweb?.Next();
         }
     }
 
@@ -376,12 +683,13 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
     {
         if (snap is null)
         {
-            UiUtil.NowPlaying(theme, FontAwesomeIcon.Music, "Not playing");
+            UiUtil.NowPlaying(theme, FontAwesomeIcon.Music, L.T("Not playing", "未在播放"));
             return;
         }
 
         var label = !string.IsNullOrEmpty(snap.Meta.DisplayName) ? snap.Meta.DisplayName : Path.GetFileName(snap.FilePath);
-        UiUtil.NowPlaying(theme, FontAwesomeIcon.Music, $"{(snap.IsPlaying ? "Playing" : "Paused")}: {label}");
+        UiUtil.NowPlaying(theme, FontAwesomeIcon.Music,
+                          $"{(snap.IsPlaying ? L.T("Playing", "播放中") : L.T("Paused", "已暂停"))}: {label}");
 
         var total = TimeSpan.FromMilliseconds(snap.Meta.DurationMs);
         if (total > TimeSpan.Zero)
@@ -406,17 +714,17 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
         if (player is null)
         {
-            ImGui.TextDisabled("Nothing loaded.");
+            ImGui.TextDisabled(L.T("Nothing loaded.", "未加载曲库。"));
             return;
         }
 
-        UiUtil.SectionHeader(theme, "PLAYER");
+        UiUtil.SectionHeader(theme, L.T("PLAYER", "播放器"));
 
         DrawControls(player);
         DrawSeek(player);
         DrawUpNext(player);
 
-        UiUtil.SectionHeader(theme, "LIBRARY");
+        UiUtil.SectionHeader(theme, L.T("LIBRARY", "曲库"));
         DrawLibrary(player);
     }
 
@@ -433,14 +741,15 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         {
             using (ImRaii.Disabled(selectedIndex <= 0))
             {
-                if (UiUtil.IconButton("queueup", FontAwesomeIcon.ArrowUp, "Move up") && selectedQueueId is { } moveUp)
+                if (UiUtil.IconButton("queueup", FontAwesomeIcon.ArrowUp, L.T("Move up", "上移")) &&
+                    selectedQueueId is { } moveUp)
                     player.Move(moveUp, -1);
             }
 
             ImGui.SameLine();
             using (ImRaii.Disabled(selectedIndex < 0 || selectedIndex + 1 >= queue.Count))
             {
-                if (UiUtil.IconButton("queuedown", FontAwesomeIcon.ArrowDown, "Move down") &&
+                if (UiUtil.IconButton("queuedown", FontAwesomeIcon.ArrowDown, L.T("Move down", "下移")) &&
                     selectedQueueId is { } moveDown)
                     player.Move(moveDown, 1);
             }
@@ -449,7 +758,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         ImGui.SameLine();
         using (ImRaii.Disabled(selectedQueueId is null))
         {
-            if (UiUtil.IconButton("queueremove", FontAwesomeIcon.Trash, "Remove from manual queue") &&
+            if (UiUtil.IconButton("queueremove", FontAwesomeIcon.Trash, L.T("Remove from manual queue", "从插播队列移除")) &&
                 selectedQueueId is { } remove)
             {
                 player.Remove(remove);
@@ -460,22 +769,24 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         ImGui.SameLine();
         using (ImRaii.Disabled(upcoming.Count(item => !item.IsQueued) < 2))
         {
-            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Random, "Shuffle upcoming"))
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Random, L.T("Shuffle upcoming", "随机打乱待播")))
                 player.ShuffleUpcoming();
         }
 
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Shuffle source tracks (doesn't affect manual queue)");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(L.T("Shuffle source tracks (doesn't affect manual queue)", "随机打乱来源曲目（不影响手动插播队列）"));
         ImGui.SameLine();
         using (ImRaii.Disabled(queue.Count == 0))
         {
-            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Ban, "Clear"))
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Ban, L.T("Clear", "清空队列")))
             {
                 player.ClearQueue();
                 selectedQueueId = null;
             }
         }
 
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Clear manual queue (source playback continues)");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(L.T("Clear manual queue (source playback continues)", "清空手动插播队列（不影响当前播放）"));
 
         var upNextHeight = (6f * ImGui.GetTextLineHeightWithSpacing()) + (2f * ImGui.GetStyle().FramePadding.Y);
         using var queueChild = ImRaii.Child("upnext", new Vector2(0, upNextHeight), true);
@@ -496,7 +807,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             DrawPlaybackIcon(FontAwesomeIcon.Stop, theme.Neutral, rowY);
             ImGui.SameLine();
             ImGui.SetCursorPosY(rowY);
-            ImGui.TextDisabled("Not playing");
+            ImGui.TextDisabled(L.T("Not playing", "未在播放"));
         }
 
         if (upcoming.Count == 0)
@@ -515,7 +826,8 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
                     selectedQueueId = id;
                 var queuedTagX = labelPos.X + ImGui.CalcTextSize($"{label}  ").X;
                 ImGui.GetWindowDrawList()
-                     .AddText(new Vector2(queuedTagX, labelPos.Y), ImGui.GetColorU32(theme.QueueAccent), "[queued]");
+                     .AddText(new Vector2(queuedTagX, labelPos.Y), ImGui.GetColorU32(theme.QueueAccent),
+                              L.T("[queued]", "[已排队]"));
                 if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
                 {
                     player.Play(id);
@@ -524,13 +836,13 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
                 if (ImGui.BeginPopupContextItem($"upnextctx{id.Value}"))
                 {
-                    if (ImGui.MenuItem("Play now"))
+                    if (ImGui.MenuItem(L.T("Play now", "立即播放")))
                     {
                         player.Play(id);
                         selectedQueueId = null;
                     }
 
-                    if (ImGui.MenuItem("Remove from queue"))
+                    if (ImGui.MenuItem(L.T("Remove from queue", "移出队列")))
                     {
                         player.Remove(id);
                         selectedQueueId = null;
@@ -544,8 +856,8 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
                 ImGui.TextDisabled($"{prefix} {track.DisplayName}");
                 if (ImGui.BeginPopupContextItem($"upnextsource{i}"))
                 {
-                    if (ImGui.MenuItem("Play now")) player.PlayFromActiveSource(track);
-                    if (ImGui.MenuItem("Play next")) player.AddNext(track);
+                    if (ImGui.MenuItem(L.T("Play now", "立即播放"))) player.PlayFromActiveSource(track);
+                    if (ImGui.MenuItem(L.T("Play next", "下一首播放"))) player.AddNext(track);
                     ImGui.EndPopup();
                 }
             }
@@ -556,7 +868,8 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
     {
         var playing = player.State == PlaybackState.Playing;
         if (UiUtil.IconButton("playpause", playing ? FontAwesomeIcon.Pause : FontAwesomeIcon.Play,
-                              playing ? "Pause" : player.State == PlaybackState.Paused ? "Resume" : "Play"))
+                              playing ? L.T("Pause", "暂停") :
+                              player.State == PlaybackState.Paused ? L.T("Resume", "继续") : L.T("Play", "播放")))
         {
             if (playing) player.Pause();
             else if (player.State == PlaybackState.Paused) player.Resume();
@@ -564,11 +877,11 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         }
 
         ImGui.SameLine();
-        if (UiUtil.IconButton("stop", FontAwesomeIcon.Stop, "Stop")) player.Stop();
+        if (UiUtil.IconButton("stop", FontAwesomeIcon.Stop, L.T("Stop", "停止"))) player.Stop();
         ImGui.SameLine();
-        if (UiUtil.IconButton("prev", FontAwesomeIcon.Backward, "Previous")) player.Prev();
+        if (UiUtil.IconButton("prev", FontAwesomeIcon.Backward, L.T("Previous", "上一首"))) player.Prev();
         ImGui.SameLine();
-        if (UiUtil.IconButton("next", FontAwesomeIcon.Forward, "Next")) player.Next();
+        if (UiUtil.IconButton("next", FontAwesomeIcon.Forward, L.T("Next", "下一首"))) player.Next();
 
         ImGui.SameLine();
         var frameH = ImGui.GetFrameHeight();
@@ -583,7 +896,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         ImGui.SameLine();
         var muteToggled = UiUtil.IconButton("bcastmute",
                                             broadcastMuted ? FontAwesomeIcon.VolumeMute : FontAwesomeIcon.VolumeUp,
-                                            broadcastMuted ? "Unmute" : "Mute");
+                                            broadcastMuted ? L.T("Unmute", "取消静音") : L.T("Mute", "静音"));
 
         if (changed) player.Volume(broadcastMuted ? 0f : volume);
         if (committed)
@@ -667,7 +980,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         }
 
         ImGui.SetNextItemWidth(-1f);
-        ImGui.InputTextWithHint("##libfilter", "Search...", ref libFilter, 256);
+        ImGui.InputTextWithHint("##libfilter", L.T("Search...", "搜索曲目..."), ref libFilter, 256);
 
         var queueIndexes = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < player.Queue.Count; i++)
@@ -679,18 +992,22 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         }
 
         if (selectedLibraryIndex >= tracks.Count) selectedLibraryIndex = -1;
-        var setActiveWidth = ImGuiComponents.GetIconButtonWithTextWidth(FontAwesomeIcon.Check, "Set as Active");
+        var setActiveText = L.T("Set as Active", "设为当前来源");
+        var setActiveWidth = ImGuiComponents.GetIconButtonWithTextWidth(FontAwesomeIcon.Check, setActiveText);
         var setActiveX = ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - setActiveWidth;
         using (ImRaii.Disabled(selectedLibraryIndex < 0))
         {
             var selected = selectedLibraryIndex >= 0 ? tracks[selectedLibraryIndex] : null;
-            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, "Add to queue") && selected is not null)
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, L.T("Add to queue", "加入队列")) &&
+                selected is not null)
                 player.AddToEnd(selected);
             ImGui.SameLine();
-            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.StepForward, "Play next") && selected is not null)
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.StepForward, L.T("Play next", "下一首播放")) &&
+                selected is not null)
                 player.AddNext(selected);
             ImGui.SameLine();
-            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Play, "Play now") && selected is not null)
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Play, L.T("Play now", "立即播放")) &&
+                selected is not null)
                 player.PlayNow(selected);
         }
 
@@ -700,7 +1017,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             ImGui.SetCursorPosX(MathF.Max(ImGui.GetCursorPosX(), setActiveX));
             using (ImRaii.Disabled(tracks.Count == 0))
             {
-                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Check, "Set as Active"))
+                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Check, setActiveText))
                     player.SetActiveSource();
             }
         }
@@ -798,9 +1115,9 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
                     player.PlayNow(tracks[index]);
                 if (ImGui.BeginPopupContextItem($"trackctx{index}"))
                 {
-                    if (ImGui.MenuItem("Add to queue")) player.AddToEnd(tracks[index]);
-                    if (ImGui.MenuItem("Play next")) player.AddNext(tracks[index]);
-                    if (ImGui.MenuItem("Play now")) player.PlayNow(tracks[index]);
+                    if (ImGui.MenuItem(L.T("Add to queue", "加入队列"))) player.AddToEnd(tracks[index]);
+                    if (ImGui.MenuItem(L.T("Play next", "下一首播放"))) player.AddNext(tracks[index]);
+                    if (ImGui.MenuItem(L.T("Play now", "立即播放"))) player.PlayNow(tracks[index]);
                     ImGui.EndPopup();
                 }
 
