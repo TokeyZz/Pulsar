@@ -15,7 +15,9 @@ internal sealed record HostSmtcSnapshot(
     long DurationMs = 0,
     DateTimeOffset? TimelineUpdatedAt = null,
     string? SourceApp = null,
-    bool IsFromSmtc = true);
+    bool IsFromSmtc = true,
+    string? ExternalTrackId = null,
+    long TrackInstanceId = 0);
 
 /// <summary>
 /// Reads currently playing track metadata directly inside the standalone Pulsar.AudioHost process.
@@ -29,6 +31,7 @@ internal sealed class HostSmtcReader : IAsyncDisposable
     private readonly CancellationTokenSource cts = new();
     private readonly Task pollTask;
     private readonly object hintLock = new();
+    private readonly BodianTrackReader bodianReader = new();
 
     private string? targetProcessHint;
     private volatile HostSmtcSnapshot? current;
@@ -77,8 +80,36 @@ internal sealed class HostSmtcReader : IAsyncDisposable
                 if (manager is not null)
                     snap = await QuerySmtcAsync(manager, hint, ct);
 
+                var isBodianHint = !string.IsNullOrWhiteSpace(hint) &&
+                                   hint.Contains("bodian", StringComparison.OrdinalIgnoreCase);
+
                 if (snap is null || (string.IsNullOrWhiteSpace(snap.Title) && string.IsNullOrWhiteSpace(snap.Artist)))
-                    snap = QueryWindowTitleFallback(hint);
+                {
+                    if (isBodianHint)
+                    {
+                        snap = QueryBodianFallback();
+                    }
+                    else
+                    {
+                        snap = QueryWindowTitleFallback(hint);
+                        if (snap is null && string.IsNullOrWhiteSpace(hint))
+                            snap = QueryBodianFallback();
+                    }
+                }
+                else if (!snap.IsPlaying && string.IsNullOrWhiteSpace(hint))
+                {
+                    // In System Loopback mode (no hint), don't let a paused SMTC session (e.g. QQ Music)
+                    // shadow a recently started Bodian Music track.
+                    var bodianSnap = QueryBodianFallback();
+                    if (bodianSnap is not null && bodianSnap.TrackInstanceId > 0)
+                    {
+                        var startedUtc = new DateTimeOffset(bodianSnap.TrackInstanceId, TimeSpan.Zero);
+                        var ageMs = (DateTimeOffset.UtcNow - startedUtc).TotalMilliseconds;
+                        var maxAgeMs = bodianSnap.DurationMs > 0 ? bodianSnap.DurationMs + 30_000 : 600_000;
+                        if (ageMs >= -5_000 && ageMs <= maxAgeMs)
+                            snap = bodianSnap;
+                    }
+                }
 
                 current = snap;
             }
@@ -158,9 +189,12 @@ internal sealed class HostSmtcReader : IAsyncDisposable
         {
             var props = await best.TryGetMediaPropertiesAsync().AsTask(ct);
             var title = props?.Title?.Trim() ?? "";
-            var artist = props?.Artist?.Trim() ?? "";
-            if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(artist))
+            var rawArtist = props?.Artist?.Trim() ?? "";
+            var rawAlbum = props?.AlbumTitle?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(rawArtist))
                 return null;
+
+            var (artist, album) = NormalizeSmtcArtistAlbum(best.SourceAppUserModelId, rawArtist, rawAlbum);
 
             var playback = best.GetPlaybackInfo();
             var isPlaying = playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
@@ -171,10 +205,11 @@ internal sealed class HostSmtcReader : IAsyncDisposable
             try
             {
                 var timeline = best.GetTimelineProperties();
-                if (timeline is not null && timeline.EndTime > TimeSpan.Zero && timeline.LastUpdatedTime.Year > 2000)
+                var durSpan = timeline is null ? TimeSpan.Zero : timeline.EndTime - timeline.StartTime;
+                if (timeline is not null && durSpan > TimeSpan.Zero && timeline.LastUpdatedTime.Year > 2000)
                 {
-                    posMs = (long)Math.Max(0, timeline.Position.TotalMilliseconds);
-                    durMs = (long)Math.Max(0, timeline.EndTime.TotalMilliseconds);
+                    posMs = (long)Math.Max(0, (timeline.Position - timeline.StartTime).TotalMilliseconds);
+                    durMs = (long)Math.Max(0, durSpan.TotalMilliseconds);
                     updatedAt = timeline.LastUpdatedTime;
                 }
             }
@@ -186,7 +221,7 @@ internal sealed class HostSmtcReader : IAsyncDisposable
             return new HostSmtcSnapshot(
                 title,
                 artist,
-                props?.AlbumTitle?.Trim() ?? "",
+                album,
                 isPlaying,
                 posMs,
                 durMs,
@@ -200,6 +235,29 @@ internal sealed class HostSmtcReader : IAsyncDisposable
         }
     }
 
+    private static (string Artist, string Album) NormalizeSmtcArtistAlbum(string? appId, string artist, string album)
+    {
+        // Apple Music on Windows packs "Artist — Album" (em-dash U+2014) into Artist while leaving AlbumTitle empty.
+        if (!string.IsNullOrWhiteSpace(appId) &&
+            appId.Contains("applemusic", StringComparison.OrdinalIgnoreCase))
+        {
+            var dashIdx = artist.IndexOf('\u2014');
+            if (dashIdx > 0)
+            {
+                var left = artist[..dashIdx].Trim();
+                var right = artist[(dashIdx + 1)..].Trim();
+                if (!string.IsNullOrEmpty(left))
+                {
+                    artist = left;
+                    if (string.IsNullOrEmpty(album) && !string.IsNullOrEmpty(right))
+                        album = right;
+                }
+            }
+        }
+
+        return (artist, album);
+    }
+
     private static bool MatchesProcessHint(string appId, string processName)
     {
         var normApp = appId.ToLowerInvariant();
@@ -209,6 +267,10 @@ internal sealed class HostSmtcReader : IAsyncDisposable
             (normApp.Contains("netease") || normApp.Contains("163") || normApp.Contains("orpheus")))
             return true;
         if (normProc == "qqmusic" && normApp.Contains("tencent") && normApp.Contains("music"))
+            return true;
+        if (normProc == "applemusic" && normApp.Contains("apple") && normApp.Contains("music"))
+            return true;
+        if (normProc.Contains("bodian") && normApp.Contains("bodian"))
             return true;
         return false;
     }
@@ -220,6 +282,9 @@ internal sealed class HostSmtcReader : IAsyncDisposable
                norm.Contains("cloudmusic") ||
                norm.Contains("netease") ||
                norm.Contains("orpheus") ||
+               norm.Contains("applemusic") ||
+               norm.Contains("appleinc.applemusic") ||
+               norm.Contains("bodian") ||
                norm.Contains("kugou") ||
                norm.Contains("kuwo") ||
                norm.Contains("lx-music") ||
@@ -227,6 +292,30 @@ internal sealed class HostSmtcReader : IAsyncDisposable
                norm.Contains("spotify") ||
                norm.Contains("foobar2000") ||
                norm.Contains("musicbee");
+    }
+
+    private HostSmtcSnapshot? QueryBodianFallback()
+    {
+        var track = bodianReader.TryReadLatestTrack();
+        if (track is null || string.IsNullOrWhiteSpace(track.Title)) return null;
+
+        long initialPosMs = 0;
+        var elapsedMs = (long)(DateTime.Now - track.StartedAtLocal).TotalMilliseconds;
+        if (elapsedMs >= 0 && (track.DurationMs <= 0 || elapsedMs < track.DurationMs))
+            initialPosMs = elapsedMs;
+
+        return new HostSmtcSnapshot(
+            track.Title,
+            track.Artist,
+            track.Album,
+            IsPlaying: true,
+            PositionMs: initialPosMs,
+            DurationMs: track.DurationMs,
+            TimelineUpdatedAt: null,
+            SourceApp: "bodian_pc",
+            IsFromSmtc: false,
+            ExternalTrackId: track.SongId > 0 ? $"kuwo:{track.SongId}" : null,
+            TrackInstanceId: track.StartedAtLocal.ToUniversalTime().Ticks);
     }
 
     /// <summary>
@@ -342,6 +431,7 @@ internal sealed class HostSmtcReader : IAsyncDisposable
                title.Equals("CloudMusic", StringComparison.OrdinalIgnoreCase) ||
                title.Equals("QQ音乐", StringComparison.OrdinalIgnoreCase) ||
                title.Equals("QQMusic", StringComparison.OrdinalIgnoreCase) ||
+               title.Equals("Apple Music", StringComparison.OrdinalIgnoreCase) ||
                title.Equals("酷狗音乐", StringComparison.OrdinalIgnoreCase) ||
                title.Equals("酷我音乐", StringComparison.OrdinalIgnoreCase) ||
                title.Equals("Spotify", StringComparison.OrdinalIgnoreCase) ||
@@ -396,7 +486,7 @@ internal sealed class HostSmtcReader : IAsyncDisposable
     {
         // Strip common player suffixes like " - 网易云音乐" or " - QQ音乐"
         var cleaned = rawTitle.Trim();
-        string[] suffixes = [" - 网易云音乐", " - NetEase Cloud Music", " - QQ音乐", " - 酷狗音乐", " - 酷我音乐", " - Spotify"];
+        string[] suffixes = [" - 网易云音乐", " - NetEase Cloud Music", " - QQ音乐", " - Apple Music", " - 酷狗音乐", " - 酷我音乐", " - Spotify"];
         foreach (var suffix in suffixes)
         {
             if (cleaned.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))

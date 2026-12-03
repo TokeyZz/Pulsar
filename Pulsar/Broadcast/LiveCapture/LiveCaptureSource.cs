@@ -297,24 +297,43 @@ public sealed class LiveCaptureSource : IMusicSource
         }
 
         // AutoMusicPlayer:
-        // 1. Prefer QQMusic or cloudmusic when actively rendering audio right now.
-        var activeCnPlayer = list.FirstOrDefault(p =>
-                                                     (string.Equals(p.ProcessName, "QQMusic", StringComparison.OrdinalIgnoreCase) ||
-                                                      string.Equals(p.ProcessName, "cloudmusic", StringComparison.OrdinalIgnoreCase)) &&
-                                                     p.HasActiveAudioSession);
-        if (activeCnPlayer is not null) return (activeCnPlayer.ProcessId, activeCnPlayer.ProcessName);
+        var dedicatedPlayers = list.Where(p => p.IsKnownMusicPlayer && !IsBrowser(p.ProcessName)).ToList();
 
-        // 2. Fallback to any running QQMusic / cloudmusic (keeps watching even while paused so pressing Play works immediately).
-        var anyCnPlayer = list.FirstOrDefault(p =>
-                                                  string.Equals(p.ProcessName, "QQMusic", StringComparison.OrdinalIgnoreCase) ||
-                                                  string.Equals(p.ProcessName, "cloudmusic", StringComparison.OrdinalIgnoreCase));
-        if (anyCnPlayer is not null) return (anyCnPlayer.ProcessId, anyCnPlayer.ProcessName);
+        // 1. Sticky: if the currently captured dedicated player is still actively playing audio, stay on it.
+        if (activeProcessId > 0)
+        {
+            var currentActive = dedicatedPlayers.FirstOrDefault(p => p.ProcessId == activeProcessId && p.HasActiveAudioSession);
+            if (currentActive is not null)
+                return (currentActive.ProcessId, currentActive.ProcessName);
+        }
 
-        // 3. Fallback to other dedicated music players (exclude browsers in Auto mode).
-        var otherMusic = list.FirstOrDefault(p => p.IsKnownMusicPlayer && !IsBrowser(p.ProcessName) && p.HasActiveAudioSession) ??
-                         list.FirstOrDefault(p => p.IsKnownMusicPlayer && !IsBrowser(p.ProcessName));
-        return otherMusic is not null ? (otherMusic.ProcessId, otherMusic.ProcessName) : (0, null);
+        // 2. Any actively playing dedicated player (prefer primary players QQMusic / cloudmusic / AppleMusic if multiple play at once).
+        var activePrimary = dedicatedPlayers.FirstOrDefault(p => IsPrimaryMusicPlayer(p.ProcessName) && p.HasActiveAudioSession);
+        if (activePrimary is not null) return (activePrimary.ProcessId, activePrimary.ProcessName);
+
+        var activeOther = dedicatedPlayers.FirstOrDefault(p => p.HasActiveAudioSession);
+        if (activeOther is not null) return (activeOther.ProcessId, activeOther.ProcessName);
+
+        // 3. All dedicated players paused/idle: keep the currently attached player if still running; otherwise pick a running primary/other player.
+        if (activeProcessId > 0)
+        {
+            var currentRunning = dedicatedPlayers.FirstOrDefault(p => p.ProcessId == activeProcessId);
+            if (currentRunning is not null)
+                return (currentRunning.ProcessId, currentRunning.ProcessName);
+        }
+
+        var anyPrimary = dedicatedPlayers.FirstOrDefault(p => IsPrimaryMusicPlayer(p.ProcessName));
+        if (anyPrimary is not null) return (anyPrimary.ProcessId, anyPrimary.ProcessName);
+
+        var anyOther = dedicatedPlayers.FirstOrDefault();
+        return anyOther is not null ? (anyOther.ProcessId, anyOther.ProcessName) : (0, null);
     }
+
+    private static bool IsPrimaryMusicPlayer(string name) =>
+        string.Equals(name, "QQMusic", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, "cloudmusic", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, "bodian_pc", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, "AppleMusic", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsBrowser(string name) =>
         string.Equals(name, "msedge", StringComparison.OrdinalIgnoreCase) ||

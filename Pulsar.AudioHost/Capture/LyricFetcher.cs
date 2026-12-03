@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -41,28 +42,29 @@ internal sealed partial class LyricFetcher : IDisposable
         string artist,
         long durationMs,
         string? sourceAppHint,
-        CancellationToken ct)
+        string? externalTrackId = null,
+        CancellationToken ct = default)
     {
         var normTitle = title.Trim();
         var normArtist = artist.Trim();
         if (string.IsNullOrWhiteSpace(normTitle)) return null;
 
-        var cacheKey = $"{normArtist}||{normTitle}";
+        var cacheKey = $"{normArtist}||{normTitle}||{externalTrackId ?? ""}";
         lock (cacheLock)
         {
             if (cache.TryGetValue(cacheKey, out var cached))
                 return cached;
         }
 
-        var providers = GetProviderOrder(sourceAppHint);
+        var providers = GetProviderOrder(sourceAppHint, externalTrackId);
         var strippedTitle = StripParenthetical(normTitle);
         var hasStripped = !string.IsNullOrEmpty(strippedTitle) &&
                           !string.Equals(strippedTitle, normTitle, StringComparison.OrdinalIgnoreCase);
 
-        ParsedLyrics? result = await TryAllProvidersAsync(providers, normTitle, normArtist, durationMs, ct).ConfigureAwait(false);
+        ParsedLyrics? result = await TryAllProvidersAsync(providers, normTitle, normArtist, durationMs, externalTrackId, ct).ConfigureAwait(false);
         if (result is null && hasStripped && !ct.IsCancellationRequested)
         {
-            result = await TryAllProvidersAsync(providers, strippedTitle, normArtist, durationMs, ct).ConfigureAwait(false);
+            result = await TryAllProvidersAsync(providers, strippedTitle, normArtist, durationMs, externalTrackId, ct).ConfigureAwait(false);
         }
 
         if (!ct.IsCancellationRequested)
@@ -90,6 +92,7 @@ internal sealed partial class LyricFetcher : IDisposable
         string title,
         string artist,
         long durationMs,
+        string? externalTrackId,
         CancellationToken ct)
     {
         foreach (var provider in providers)
@@ -101,6 +104,9 @@ internal sealed partial class LyricFetcher : IDisposable
                 {
                     "NetEase" => await FetchNetEaseAsync(title, artist, durationMs, ct).ConfigureAwait(false),
                     "QQMusic" => await FetchQqMusicAsync(title, artist, durationMs, ct).ConfigureAwait(false),
+                    "Kuwo" when !string.IsNullOrWhiteSpace(externalTrackId) &&
+                                externalTrackId.StartsWith("kuwo:", StringComparison.OrdinalIgnoreCase) =>
+                        await FetchKuwoByIdAsync(externalTrackId[5..], ct).ConfigureAwait(false),
                     "LRCLIB" => await FetchLrcLibAsync(title, artist, durationMs, ct).ConfigureAwait(false),
                     _ => null,
                 };
@@ -120,11 +126,14 @@ internal sealed partial class LyricFetcher : IDisposable
         return null;
     }
 
-    private static string[] GetProviderOrder(string? sourceAppHint)
+    private static string[] GetProviderOrder(string? sourceAppHint, string? externalTrackId)
     {
         var hint = sourceAppHint?.ToLowerInvariant() ?? string.Empty;
         if (hint.Contains("cloudmusic") || hint.Contains("netease") || hint.Contains("orpheus"))
             return ["NetEase", "QQMusic", "LRCLIB"];
+        if (hint.Contains("bodian") || hint.Contains("kuwo") ||
+            (!string.IsNullOrEmpty(externalTrackId) && externalTrackId.StartsWith("kuwo:", StringComparison.OrdinalIgnoreCase)))
+            return ["QQMusic", "NetEase", "Kuwo", "LRCLIB"];
         if (hint.Contains("qqmusic") || hint.Contains("tencent"))
             return ["QQMusic", "NetEase", "LRCLIB"];
         return ["QQMusic", "NetEase", "LRCLIB"];
@@ -478,6 +487,69 @@ internal sealed partial class LyricFetcher : IDisposable
         }
 
         return ParsedLyrics.Parse(bestSynced, null, "LRCLIB");
+    }
+
+    private async Task<ParsedLyrics?> FetchKuwoByIdAsync(string musicId, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(musicId)) return null;
+
+        var url = $"https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId={Uri.EscapeDataString(musicId)}&httpsStatus=1";
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.Referrer = new Uri("https://m.kuwo.cn/");
+        using var res = await directClient.SendAsync(req, ct).ConfigureAwait(false);
+        if (!res.IsSuccessStatusCode) return null;
+
+        var json = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(json)) return null;
+
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("data", out var dataEl) ||
+            !dataEl.TryGetProperty("lrclist", out var listEl) ||
+            listEl.ValueKind != JsonValueKind.Array)
+            return null;
+
+        var rawLines = new List<(long TimeMs, string Text)>();
+        foreach (var item in listEl.EnumerateArray())
+        {
+            var text = item.TryGetProperty("lineLyric", out var txtEl) ? txtEl.GetString()?.Trim() : null;
+            if (string.IsNullOrWhiteSpace(text) || text == "//") continue;
+
+            var timeStr = item.TryGetProperty("time", out var tEl) ? tEl.GetString() : null;
+            if (!double.TryParse(timeStr, CultureInfo.InvariantCulture, out var sec) || sec < 0) continue;
+
+            rawLines.Add(((long)Math.Round(sec * 1000.0), text));
+        }
+
+        if (rawLines.Count == 0) return null;
+
+        rawLines.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
+
+        // Merge duplicate/near-identical timestamps (typically original + translation)
+        var merged = new List<(long TimeMs, string Text, string? Translation)>(rawLines.Count);
+        foreach (var (timeMs, text) in rawLines)
+        {
+            if (merged.Count > 0 && Math.Abs(merged[^1].TimeMs - timeMs) <= 150 && merged[^1].Translation is null)
+            {
+                merged[^1] = merged[^1] with { Translation = text };
+            }
+            else
+            {
+                merged.Add((timeMs, text, null));
+            }
+        }
+
+        if (merged.Count == 0) return null;
+
+        var lines = new List<LyricLine>(merged.Count);
+        for (int i = 0; i < merged.Count; i++)
+        {
+            var cur = merged[i];
+            long endMs = i + 1 < merged.Count ? merged[i + 1].TimeMs : cur.TimeMs + 5000;
+            if (endMs <= cur.TimeMs) endMs = cur.TimeMs + 3000;
+            lines.Add(new LyricLine(cur.TimeMs, endMs, cur.Text, cur.Translation, null));
+        }
+
+        return new ParsedLyrics(lines, "Kuwo");
     }
 
     private HttpClient GetLrcLibClient()

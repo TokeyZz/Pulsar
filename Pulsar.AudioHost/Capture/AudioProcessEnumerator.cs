@@ -18,6 +18,7 @@ internal static class AudioProcessEnumerator
     {
         ["QQMusic"] = "QQ 音乐 (QQMusic)",
         ["cloudmusic"] = "网易云音乐 (NetEase Cloud Music)",
+        ["bodian_pc"] = "波点音乐 (Bodian Music)",
         ["Kugou"] = "酷狗音乐 (Kugou)",
         ["Kuwo"] = "酷我音乐 (Kuwo)",
         ["Spotify"] = "Spotify",

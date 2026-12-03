@@ -20,6 +20,7 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
     // Timeline tracking
     private long lastSmtcPosMs = -1;
     private DateTimeOffset? lastSmtcUpdatedAt;
+    private long lastTrackInstanceId;
     private double trackedPosMs;
     private double fallbackPosMs;
     private DateTimeOffset lastTickUtc = DateTimeOffset.UtcNow;
@@ -113,6 +114,7 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
                     currentTrackKey = string.Empty;
                     currentLyrics = null;
                     currentSourceState = "None";
+                    lastTrackInstanceId = 0;
                     fetchCts?.Cancel();
                     cleared = new LiveLyricSnapshot(
                         null, null, null, null, null, 0, 0, false, now.ToUnixTimeMilliseconds(),
@@ -137,6 +139,7 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
         string? fetchArtist = null;
         long fetchDuration = 0;
         string? fetchApp = null;
+        string? fetchExternalId = null;
 
         LiveLyricSnapshot snapshotToPublish;
         bool publish;
@@ -146,6 +149,11 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
             var dtMs = Math.Clamp((now - lastTickUtc).TotalMilliseconds, 0, 2000);
             lastTickUtc = now;
 
+            bool hasTimeline = smtc.PositionMs >= 0 && smtc.DurationMs > 0 && smtc.TimelineUpdatedAt is not null;
+            long initialFallbackPos = (!hasTimeline && smtc.PositionMs >= 0) ? smtc.PositionMs : 0;
+            if (smtc.DurationMs > 0)
+                initialFallbackPos = Math.Clamp(initialFallbackPos, 0, smtc.DurationMs);
+
             if (!string.Equals(trackKey, currentTrackKey, StringComparison.OrdinalIgnoreCase))
             {
                 currentTrackKey = trackKey;
@@ -153,8 +161,9 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
                 currentSourceState = "Loading";
                 lastSmtcPosMs = -1;
                 lastSmtcUpdatedAt = null;
+                lastTrackInstanceId = smtc.TrackInstanceId;
                 trackedPosMs = 0;
-                fallbackPosMs = 0;
+                fallbackPosMs = initialFallbackPos;
                 lastPublishedUtc = DateTimeOffset.MinValue;
 
                 fetchCts?.Cancel();
@@ -165,10 +174,15 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
                 fetchArtist = smtc.Artist.Trim();
                 fetchDuration = smtc.DurationMs;
                 fetchApp = smtc.SourceApp;
+                fetchExternalId = smtc.ExternalTrackId;
+            }
+            else if (smtc.TrackInstanceId != 0 && smtc.TrackInstanceId != lastTrackInstanceId)
+            {
+                lastTrackInstanceId = smtc.TrackInstanceId;
+                fallbackPosMs = initialFallbackPos;
             }
 
             bool effectivePlaying = smtc.IsFromSmtc ? smtc.IsPlaying : isAudioAudible();
-            bool hasTimeline = smtc.PositionMs >= 0 && smtc.DurationMs > 0 && smtc.TimelineUpdatedAt is not null;
             long rawPosMs;
 
             if (hasTimeline)
@@ -192,6 +206,8 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
             {
                 if (effectivePlaying && isAudioAudible())
                     fallbackPosMs += dtMs;
+                if (smtc.DurationMs > 0)
+                    fallbackPosMs = Math.Clamp(fallbackPosMs, 0, smtc.DurationMs);
                 rawPosMs = (long)fallbackPosMs;
             }
 
@@ -264,7 +280,7 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
             var expectedKey = trackKey;
             _ = Task.Run(async () =>
             {
-                var fetched = await fetcher.FetchAsync(fetchTitle, fetchArtist ?? "", fetchDuration, fetchApp, token).ConfigureAwait(false);
+                var fetched = await fetcher.FetchAsync(fetchTitle, fetchArtist ?? "", fetchDuration, fetchApp, fetchExternalId, token).ConfigureAwait(false);
                 if (token.IsCancellationRequested) return;
 
                 lock (stateLock)

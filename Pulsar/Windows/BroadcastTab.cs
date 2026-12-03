@@ -26,12 +26,12 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         L.T("Play a folder", "播放本地文件夹"),
         L.T("Play files from a Penumbra mod", "播放 Penumbra Mod 音频"),
         L.T("Local player (Foobar2000 or DeaDBeeF via beefweb API)", "本地播放器（Foobar2000 / DeaDBeeF · Beefweb）"),
-        L.T("Live App Capture (QQ Music / NetEase / Process)", "实时内录（QQ 音乐 / 网易云 / 任意进程）"),
+        L.T("Live App Capture (QQ Music / NetEase / Apple Music / Bodian / Process)", "实时内录（QQ 音乐 / 网易云 / Apple Music / 波点 / 任意进程）"),
     ];
 
     private static string[] GetLiveTargetModeLabels() =>
     [
-        L.T("Auto (QQ Music / NetEase Cloud Music)", "自动识别（QQ 音乐 / 网易云音乐）"),
+        L.T("Auto (QQ Music / NetEase / Apple Music / Bodian)", "自动识别（QQ 音乐 / 网易云 / Apple Music / 波点等）"),
         L.T("Specific Process (Per-App Loopback)", "指定进程（单软件精准内录）"),
         L.T("System Loopback (All PC Audio)", "系统全局内录（包含全部电脑声音）"),
     ];
@@ -283,8 +283,8 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         else if (cfg.LiveTargetMode == LiveTargetMode.AutoMusicPlayer)
         {
             ImGui.TextWrapped(L.T(
-                "Automatically captures QQ Music / NetEase Cloud Music and follows song titles via Windows SMTC.",
-                "自动内录 QQ 音乐 / 网易云音乐声音（不混入游戏音效和语音），并通过 Windows SMTC 自动同步歌名。"));
+                "Automatically captures QQ Music / NetEase / Apple Music (and other music players) and follows song titles & timelines via Windows SMTC.",
+                "自动内录 QQ 音乐 / 网易云 / Apple Music 等音乐软件声音（不混入游戏音效和语音），并通过 Windows SMTC 自动同步歌名与歌词时间轴。"));
         }
         else
         {
@@ -494,8 +494,8 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         if (lyric is null || string.IsNullOrWhiteSpace(lyric.TrackTitle))
         {
             ImGui.TextDisabled(L.T(
-                "Waiting for a song to start playing in QQ Music / NetEase Cloud Music...",
-                "等待 QQ 音乐 / 网易云音乐开始播放歌曲..."));
+                "Waiting for a music player (QQ Music / NetEase / Apple Music, etc.) to start playing...",
+                "等待音乐播放器（QQ 音乐 / 网易云 / Apple Music 等）开始播放歌曲..."));
         }
         else
         {
@@ -503,6 +503,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             {
                 "QQMusic" => L.T("QQ Music", "QQ音乐"),
                 "NetEase" => L.T("NetEase", "网易云"),
+                "Kuwo" => L.T("Kuwo / Bodian", "酷我 / 波点"),
                 "LRCLIB" => "LRCLIB",
                 "Loading" => L.T("Searching...", "搜索中..."),
                 _ => L.T("No synced lyrics", "未匹配到滚动歌词"),
