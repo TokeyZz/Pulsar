@@ -156,6 +156,23 @@ internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
             _ => L.T("Idle", "未启动"),
         };
 
+        var lyric = st.CurrentLyric;
+        if (st.Active && lyric is { DurationMs: > 0 })
+        {
+            var curMs = Math.Clamp(
+                lyric.PositionMs + (lyric.IsPlaying ? Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - lyric.TimestampUnixMs) : 0),
+                0,
+                lyric.DurationMs);
+            var curSec = (float)(curMs / 1000.0);
+            var totalSec = (float)(lyric.DurationMs / 1000.0);
+            var timeStr = $"{UiUtil.FormatTime(TimeSpan.FromMilliseconds(curMs))} / {UiUtil.FormatTime(TimeSpan.FromMilliseconds(lyric.DurationMs))}";
+            var liveTrailing = st.State == "Streaming"
+                                   ? $"{timeStr} · {(lyric.IsPlaying ? trailing : L.T("Paused", "已暂停"))}"
+                                   : $"{timeStr} · {trailing}";
+            UiUtil.TrackBox(theme, "##track", width, title, liveTrailing, ref curSec, totalSec, st.State == "Streaming" && lyric.IsPlaying, false);
+            return;
+        }
+
         var meter = st.Active && st.PeakLevel > 0.0002f ? Math.Clamp(MathF.Pow(st.PeakLevel, 0.45f), 0f, 1f) : 0f;
         UiUtil.TrackBox(theme, "##track", width, title, trailing, ref meter, 1f, st.State == "Streaming", false);
     }

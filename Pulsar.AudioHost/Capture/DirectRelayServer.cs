@@ -17,6 +17,7 @@ internal sealed class DirectRelayServer : IAsyncDisposable
     private readonly string expectedPath;
     private readonly ConcurrentDictionary<Guid, WebSocket> subscribers = new();
     private readonly CancellationTokenSource cts = new();
+    private volatile byte[]? lastMetadataPacket;
     private Task? acceptLoop;
 
     public int SubscriberCount => subscribers.Count;
@@ -67,6 +68,9 @@ internal sealed class DirectRelayServer : IAsyncDisposable
 
     public async Task BroadcastAsync(byte[] payload, CancellationToken ct)
     {
+        if (payload.Length > 0 && payload[0] == Common.Api.LiveStreamProtocol.PacketTypeMetadata)
+            lastMetadataPacket = payload;
+
         if (subscribers.IsEmpty) return;
 
         var segment = new ArraySegment<byte>(payload);
@@ -150,6 +154,18 @@ internal sealed class DirectRelayServer : IAsyncDisposable
 
         var id = Guid.NewGuid();
         var ws = wsCtx.WebSocket;
+        if (lastMetadataPacket is { } meta && ws.State == WebSocketState.Open)
+        {
+            try
+            {
+                await ws.SendAsync(new ArraySegment<byte>(meta), WebSocketMessageType.Binary, true, ct);
+            }
+            catch
+            {
+                // ignore initial metadata send error; receive loop will clean up if closed
+            }
+        }
+
         subscribers[id] = ws;
         Log.Debug("DirectRelay subscriber connected ({count} total)", subscribers.Count);
 
@@ -189,6 +205,7 @@ internal sealed class DirectRelayServer : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        lastMetadataPacket = null;
         cts.Cancel();
         try { listener.Stop(); } catch { /* ignore */ }
         try { listener.Close(); } catch { /* ignore */ }

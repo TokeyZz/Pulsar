@@ -52,6 +52,12 @@ public partial interface IRemoteEngine
     /// <summary>Configures the proxy used for outbound live WebSocket connections (publisher and listener).</summary>
     Task SetLiveProxyAsync(LiveProxyConfig proxy, CancellationToken ct);
 
+    /// <summary>Adjusts the live lyric timing offset in milliseconds.</summary>
+    Task SetLiveLyricOffsetAsync(int offsetMs, CancellationToken ct);
+
+    /// <summary>Resets the fallback lyric clock to a specific position in milliseconds.</summary>
+    Task ResetLiveLyricClockAsync(long positionMs, CancellationToken ct);
+
     /// <summary>
     /// Ordered engine updates. Sequence increases for the lifetime of an audio host.
     /// Natural ends and failures include the stopped state and reason in one update.
@@ -97,7 +103,9 @@ public partial record LiveCaptureConfig(
     string RoomId,
     int BitrateKbps = 128,
     int FramesPerBatch = 5,
-    LiveProxyConfig? Proxy = null);
+    LiveProxyConfig? Proxy = null,
+    bool EnableLyrics = true,
+    int LyricOffsetMs = 0);
 
 [GenerateShape]
 public partial record LiveCaptureStatus(
@@ -114,7 +122,8 @@ public partial record LiveCaptureStatus(
     string? SmtcArtist = null,
     string? SmtcAlbum = null,
     bool SmtcIsPlaying = false,
-    float AppliedGain = 1f);
+    float AppliedGain = 1f,
+    LiveLyricSnapshot? CurrentLyric = null);
 
 [GenerateShape]
 public partial record EngineSnapshot(
@@ -125,7 +134,8 @@ public partial record EngineSnapshot(
     DateTimeOffset ObservedAt,
     long PlaybackId = 0,
     long Sequence = 0,
-    EndReason? TerminalReason = null);
+    EndReason? TerminalReason = null,
+    LiveLyricSnapshot? LiveLyric = null);
 
 [GenerateShape]
 public partial record PlaybackPosition(TimeSpan Current, TimeSpan Total);

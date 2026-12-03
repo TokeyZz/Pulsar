@@ -22,6 +22,25 @@ public enum BroadcastBarMode
     Never,
 }
 
+public enum OverheadLyricColorPreset
+{
+    WarmGold = 0,
+    SkyCyan = 1,
+    SakuraPink = 2,
+    MintGreen = 3,
+    VioletGlow = 4,
+    PureWhite = 5,
+    Custom = 6,
+}
+
+public enum OverheadLyricLayout
+{
+    Overhead = 0,
+    SideBoth = 1,
+    SideRight = 2,
+    SideLeft = 3,
+}
+
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
@@ -99,6 +118,29 @@ public class Configuration : IPluginConfiguration
     public string LiveProxyUsername { get; set; } = "";
     public string LiveProxyPassword { get; set; } = "";
 
+    // Live Lyrics & Overhead 3D Projection
+    public bool LiveLyricsEnabled { get; set; } = true;
+    public int LiveLyricOffsetMs { get; set; } = 0;
+    public bool ShowOverheadLyrics { get; set; } = true;
+    public bool ShowOwnOverheadLyrics { get; set; } = true;
+    public bool OverheadLyricsHideWhenPaused { get; set; } = true;
+    public bool OverheadLyricsKaraokeEnabled { get; set; } = true;
+    public OverheadLyricColorPreset OverheadLyricsColorPreset { get; set; } = OverheadLyricColorPreset.WarmGold;
+    public System.Numerics.Vector3 OverheadLyricsHighlightColor { get; set; } = new(1.00f, 0.886f, 0.439f);
+    public System.Numerics.Vector3 OverheadLyricsUnhighlightColor { get; set; } = new(0.847f, 0.863f, 0.902f);
+    public System.Numerics.Vector3 OverheadLyricsTranslationColor { get; set; } = new(0.749f, 0.851f, 1.00f);
+    public bool OverheadLyricsShowTranslation { get; set; } = true;
+    public bool OverheadLyricsShowTrackWhenIdle { get; set; } = true;
+    public bool OverheadLyricsShowBackground { get; set; } = true;
+    public OverheadLyricLayout OverheadLyricsLayout { get; set; } = OverheadLyricLayout.Overhead;
+    public float OverheadLyricsScreenOffsetY { get; set; } = 56f;
+    public float OverheadLyricsSideOffsetX { get; set; } = 90f;
+    public float OverheadLyricsSideOffsetY { get; set; } = 0f;
+    public float OverheadLyricsHeightOffset { get; set; } = 2.35f;
+    public float OverheadLyricsFontScale { get; set; } = 1.15f;
+    public float OverheadLyricsMaxDistance { get; set; } = 35f;
+    public float OverheadLyricsOpacity { get; set; } = 0.95f;
+
     public LiveProxyConfig BuildLiveProxyConfig() =>
         new(
             LiveProxyMode,
@@ -121,7 +163,9 @@ public class Configuration : IPluginConfiguration
             LiveDirectPublicUrl,
             LiveDirectListenPort,
             LiveBitrateKbps,
-            BuildLiveProxyConfig());
+            BuildLiveProxyConfig(),
+            LiveLyricsEnabled,
+            LiveLyricOffsetMs);
     }
 
     // The below exists just to make saving less cumbersome

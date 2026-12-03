@@ -28,6 +28,7 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
 
     private readonly string streamUrl;
     private readonly Func<LiveProxyConfig> proxyProvider;
+    private readonly Action<LiveLyricSnapshot?>? onLyricMetadata;
     private readonly BufferedWaveProvider jitterBuffer;
     private readonly CancellationTokenSource cts = new();
     private readonly Task receiveTask;
@@ -40,10 +41,14 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
 
     public WaveFormat WaveFormat { get; } = new(SampleRate, 16, Channels);
 
-    public LiveOpusWaveProvider(string streamUrl, Func<LiveProxyConfig>? proxyProvider = null)
+    public LiveOpusWaveProvider(
+        string streamUrl,
+        Func<LiveProxyConfig>? proxyProvider = null,
+        Action<LiveLyricSnapshot?>? onLyricMetadata = null)
     {
         this.streamUrl = streamUrl;
         this.proxyProvider = proxyProvider ?? (() => new LiveProxyConfig());
+        this.onLyricMetadata = onLyricMetadata;
         jitterBuffer = new BufferedWaveProvider(WaveFormat)
         {
             DiscardOnBufferOverflow = true,
@@ -151,6 +156,12 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
 
                     if (!messageStream.TryGetBuffer(out var seg)) continue;
                     var span = seg.AsSpan();
+                    if (span.Length > 0 && span[0] == LiveStreamProtocol.PacketTypeMetadata)
+                    {
+                        if (LiveStreamProtocol.TryDecodeLyricMetadata(span, out var meta))
+                            onLyricMetadata?.Invoke(meta);
+                        continue;
+                    }
                     if (!LiveStreamProtocol.TryDecodeAudioBatch(span, out _, out _, out _, out var frames))
                         continue;
 

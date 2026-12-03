@@ -84,8 +84,16 @@ internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
         var max = 0f;
         if (isLive)
         {
-            value = playback.Status == ListenerPlaybackStatus.Playing ? 1f : 0f;
-            max = 1f;
+            if (ListeningUi.GetLiveTimeline(playback) is { } tl)
+            {
+                value = (float)(tl.CurrentMs / 1000.0);
+                max = (float)(tl.DurationMs / 1000.0);
+            }
+            else
+            {
+                value = playback.Status == ListenerPlaybackStatus.Playing ? 1f : 0f;
+                max = 1f;
+            }
         }
         else if (playback.Position is { } pos)
         {

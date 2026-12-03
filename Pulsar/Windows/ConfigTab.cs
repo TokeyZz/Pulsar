@@ -86,6 +86,8 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
                      plugin.Configuration.LockControlBars,
                      value => plugin.Configuration.LockControlBars = value);
 
+        DrawOverheadLyricsSection();
+
         UiUtil.SectionHeader(theme, L.T("NOTIFICATIONS", "聊天栏提醒"));
         ImGui.TextDisabled(L.T("Notify when nearby broadcaster is detected:", "检测到附近有人播歌时提醒："));
         DrawCheckbox($"{L.T("Normally", "正常情况")}##notifyNormal", plugin.Configuration.NotifyNearbyBroadcaster,
@@ -122,6 +124,164 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
         }
 
         DrawScdConverter();
+    }
+
+    private void DrawOverheadLyricsSection()
+    {
+        UiUtil.SectionHeader(theme, L.T("PROJECTED LYRICS", "角色投影歌词"));
+        var cfg = plugin.Configuration;
+
+        DrawCheckbox($"{L.T("Show projected lyrics on character", "显示角色投影歌词")}##overheadLyricsEnabled",
+                     cfg.ShowOverheadLyrics,
+                     value => cfg.ShowOverheadLyrics = value);
+
+        if (!cfg.ShowOverheadLyrics) return;
+
+        using var indent = ImRaii.PushIndent(16f * ImGuiHelpers.GlobalScale);
+
+        DrawCheckbox($"{L.T("Show above own character while broadcasting", "播歌时在自己头顶显示歌词")}##overheadOwn",
+                     cfg.ShowOwnOverheadLyrics,
+                     value => cfg.ShowOwnOverheadLyrics = value);
+
+        DrawCheckbox($"{L.T("Hide lyrics when song is paused", "歌曲暂停时自动隐藏歌词")}##overheadHidePaused",
+                     cfg.OverheadLyricsHideWhenPaused,
+                     value => cfg.OverheadLyricsHideWhenPaused = value);
+
+        DrawCheckbox($"{L.T("Enable karaoke highlight (per-character sweep)", "启用逐字高亮进度效果")}##overheadKaraoke",
+                     cfg.OverheadLyricsKaraokeEnabled,
+                     value => cfg.OverheadLyricsKaraokeEnabled = value);
+
+        DrawCheckbox($"{L.T("Show translation line", "显示翻译歌词（双行）")}##overheadTrans",
+                     cfg.OverheadLyricsShowTranslation,
+                     value => cfg.OverheadLyricsShowTranslation = value);
+
+        DrawCheckbox($"{L.T("Show track title during intro/instrumental", "前奏/间奏或无歌词时显示歌名")}##overheadIdleTitle",
+                     cfg.OverheadLyricsShowTrackWhenIdle,
+                     value => cfg.OverheadLyricsShowTrackWhenIdle = value);
+
+        DrawCheckbox($"{L.T("Show translucent background pill", "显示半透明深色底框")}##overheadBg",
+                     cfg.OverheadLyricsShowBackground,
+                     value => cfg.OverheadLyricsShowBackground = value);
+
+        var scale = ImGuiHelpers.GlobalScale;
+        var sliderW = 240f * scale;
+
+        var layoutLabels = new[]
+        {
+            L.T("Overhead (Horizontal)", "头顶横向"),
+            L.T("Both Sides (Vertical)", "身体左右双侧竖排"),
+            L.T("Right Side (Vertical)", "身体右侧竖排"),
+            L.T("Left Side (Vertical)", "身体左侧竖排"),
+        };
+        var layoutIdx = (int)cfg.OverheadLyricsLayout;
+        if (layoutIdx < 0 || layoutIdx >= layoutLabels.Length) layoutIdx = 0;
+        ImGui.SetNextItemWidth(sliderW);
+        if (ImGui.Combo($"{L.T("Display Layout", "歌词排列方式")}##overheadLayout", ref layoutIdx, layoutLabels, layoutLabels.Length))
+        {
+            cfg.OverheadLyricsLayout = (OverheadLyricLayout)layoutIdx;
+            cfg.Save();
+        }
+
+        var presetLabels = new[]
+        {
+            L.T("Warm Gold (Classic)", "暖金暮色（默认）"),
+            L.T("Sky Cyan", "晴空青蓝"),
+            L.T("Sakura Pink", "樱花粉"),
+            L.T("Mint Green", "薄荷绿"),
+            L.T("Violet Glow", "星夜紫"),
+            L.T("Pure White", "纯白对比"),
+            L.T("Custom", "自定义颜色"),
+        };
+        var presetIdx = (int)cfg.OverheadLyricsColorPreset;
+        if (presetIdx < 0 || presetIdx >= presetLabels.Length) presetIdx = 0;
+        ImGui.SetNextItemWidth(sliderW);
+        if (ImGui.Combo($"{L.T("Color Theme", "歌词配色方案")}##overheadColorPreset", ref presetIdx, presetLabels, presetLabels.Length))
+        {
+            cfg.OverheadLyricsColorPreset = (OverheadLyricColorPreset)presetIdx;
+            cfg.Save();
+        }
+
+        var (hiCol, unhiCol, transCol) = OverheadLyricsOverlay.ResolveColors(cfg);
+        if (cfg.OverheadLyricsColorPreset == OverheadLyricColorPreset.Custom)
+        {
+            var customHi = cfg.OverheadLyricsHighlightColor;
+            if (ImGui.ColorEdit3($"{L.T("Highlighted Color", "已高亮歌词颜色")}##overheadColHi", ref customHi))
+            {
+                cfg.OverheadLyricsHighlightColor = customHi;
+                cfg.Save();
+            }
+
+            var customUnhi = cfg.OverheadLyricsUnhighlightColor;
+            if (ImGui.ColorEdit3($"{L.T("Unhighlighted Color", "未高亮歌词颜色")}##overheadColUnhi", ref customUnhi))
+            {
+                cfg.OverheadLyricsUnhighlightColor = customUnhi;
+                cfg.Save();
+            }
+
+            var customTrans = cfg.OverheadLyricsTranslationColor;
+            if (ImGui.ColorEdit3($"{L.T("Translation Color", "翻译歌词颜色")}##overheadColTrans", ref customTrans))
+            {
+                cfg.OverheadLyricsTranslationColor = customTrans;
+                cfg.Save();
+            }
+        }
+        else
+        {
+            ImGui.SameLine();
+            ImGui.ColorButton("##previewHi", new Vector4(hiCol, 1f), ImGuiColorEditFlags.NoTooltip | ImGuiColorEditFlags.NoDragDrop);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(L.T("Highlighted", "已高亮"));
+            ImGui.SameLine();
+            ImGui.ColorButton("##previewUnhi", new Vector4(unhiCol, 1f), ImGuiColorEditFlags.NoTooltip | ImGuiColorEditFlags.NoDragDrop);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(L.T("Unhighlighted", "未高亮"));
+            ImGui.SameLine();
+            ImGui.ColorButton("##previewTrans", new Vector4(transCol, 1f), ImGuiColorEditFlags.NoTooltip | ImGuiColorEditFlags.NoDragDrop);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(L.T("Translation", "翻译"));
+        }
+
+        if (cfg.OverheadLyricsLayout == OverheadLyricLayout.Overhead)
+        {
+            var screenOffset = Math.Clamp(cfg.OverheadLyricsScreenOffsetY, -60f, 240f);
+            ImGui.SetNextItemWidth(sliderW);
+            if (ImGui.SliderFloat($"{L.T("Vertical Offset (Screen)", "头顶垂直偏移（屏幕像素）")}##overheadScreenOffset", ref screenOffset, -60f, 240f, "%.0f px"))
+                cfg.OverheadLyricsScreenOffsetY = screenOffset;
+            if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(L.T(
+                    "0 px = Nameplate base; ~50-60 px = just above Name + Title (zoom-invariant).",
+                    "0 px 为角色名牌底部；约 50~60 px 位于角色名牌/称号正上方，不受镜头缩放影响。"));
+        }
+        else
+        {
+            var sideX = Math.Clamp(cfg.OverheadLyricsSideOffsetX, 20f, 320f);
+            ImGui.SetNextItemWidth(sliderW);
+            if (ImGui.SliderFloat($"{L.T("Horizontal Spacing (Screen)", "身体左右间距（屏幕像素）")}##overheadSideX", ref sideX, 20f, 320f, "%.0f px"))
+                cfg.OverheadLyricsSideOffsetX = sideX;
+            if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
+
+            var sideY = Math.Clamp(cfg.OverheadLyricsSideOffsetY, -180f, 180f);
+            ImGui.SetNextItemWidth(sliderW);
+            if (ImGui.SliderFloat($"{L.T("Vertical Offset (Screen)", "垂直上下微调（屏幕像素）")}##overheadSideY", ref sideY, -180f, 180f, "%.0f px"))
+                cfg.OverheadLyricsSideOffsetY = sideY;
+            if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
+        }
+
+        var fontScale = Math.Clamp(cfg.OverheadLyricsFontScale, 0.8f, 2.0f);
+        ImGui.SetNextItemWidth(sliderW);
+        if (ImGui.SliderFloat($"{L.T("Font Scale", "字体大小倍率")}##overheadFontScale", ref fontScale, 0.8f, 2.0f, "%.2fx"))
+            cfg.OverheadLyricsFontScale = fontScale;
+        if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
+
+        var opacity = Math.Clamp(cfg.OverheadLyricsOpacity, 0.3f, 1.0f);
+        ImGui.SetNextItemWidth(sliderW);
+        if (ImGui.SliderFloat($"{L.T("Opacity", "不透明度")}##overheadOpacity", ref opacity, 0.3f, 1.0f, "%.2f"))
+            cfg.OverheadLyricsOpacity = opacity;
+        if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
+
+        var maxDist = Math.Clamp(cfg.OverheadLyricsMaxDistance, 10f, 80f);
+        ImGui.SetNextItemWidth(sliderW);
+        if (ImGui.SliderFloat($"{L.T("Max Visible Distance", "最大可见距离")}##overheadDist", ref maxDist, 10f, 80f, "%.0f m"))
+            cfg.OverheadLyricsMaxDistance = maxDist;
+        if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
     }
 
     private void DrawScdConverter()

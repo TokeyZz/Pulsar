@@ -37,6 +37,9 @@ internal sealed class UiTheme : IDisposable
     /// <summary>Default font with FontAwesome merged in.</summary>
     public IFontHandle IconTextFont { get; }
 
+    /// <summary>High-resolution font (2.2x default) for crisp overhead lyrics scaling.</summary>
+    public IFontHandle LyricFont { get; }
+
     public UiTheme(IDalamudPluginInterface pi)
     {
         // Use DalamudDefaultFont instead of Axis18 so Simplified Chinese section headers render
@@ -67,16 +70,22 @@ internal sealed class UiTheme : IDisposable
                 GlyphExtraSpacing = new Vector2(UiBuilder.DefaultFontSizePx * 0.3f, 0f),
             });
         }));
+
+        LyricFont = pi.UiBuilder.FontAtlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
+        {
+            tk.AddDalamudDefaultFont(-2.2f);
+        }));
     }
 
     /// <summary>Completes once every font handle has finished building.</summary>
     public Task WaitFontsReadyAsync(CancellationToken ct) =>
-        Task.WhenAll(HeaderFont.WaitAsync(ct), MediumFont.WaitAsync(ct), IconTextFont.WaitAsync(ct));
+        Task.WhenAll(HeaderFont.WaitAsync(ct), MediumFont.WaitAsync(ct), IconTextFont.WaitAsync(ct), LyricFont.WaitAsync(ct));
 
     public void Dispose()
     {
         HeaderFont.Dispose();
         MediumFont.Dispose();
         IconTextFont.Dispose();
+        LyricFont.Dispose();
     }
 }

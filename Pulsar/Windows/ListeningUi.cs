@@ -119,6 +119,19 @@ internal static class ListeningUi
         $"Override Autoplay: play {p.NameOrFallback} or no one (until you re-log).",
         $"固定收听 {p.NameOrFallback}（覆盖自动收听，直到重新登录或取消）。");
 
+    internal static (long CurrentMs, long DurationMs)? GetLiveTimeline(ListenerPlaybackView playback)
+    {
+        if (playback.LiveLyric is not { DurationMs: > 0 } lyric)
+            return null;
+
+        var running = lyric.IsPlaying && playback.Status == ListenerPlaybackStatus.Playing;
+        var curMs = Math.Clamp(
+            lyric.PositionMs + (running ? Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - lyric.TimestampUnixMs) : 0),
+            0,
+            lyric.DurationMs);
+        return (curMs, lyric.DurationMs);
+    }
+
     internal static string StatusText(in PairView p, ListeningManager listening)
     {
         if (!p.Active)
@@ -126,6 +139,13 @@ internal static class ListeningUi
         var playback = listening.Playback;
         if (LiveStreamProtocol.IsLiveStreamUrl(p.FilePath))
         {
+            if (playback.Status == ListenerPlaybackStatus.Playing && GetLiveTimeline(playback) is { } tl)
+            {
+                var timeStr = $"{UiUtil.FormatTime(TimeSpan.FromMilliseconds(tl.CurrentMs))} / {UiUtil.FormatTime(TimeSpan.FromMilliseconds(tl.DurationMs))}";
+                var stateTag = playback.LiveLyric!.IsPlaying ? L.T("(LIVE)", "(直播)") : L.T("(paused)", "(已暂停)");
+                return $"{timeStr} {stateTag}";
+            }
+
             return playback.Status switch
             {
                 ListenerPlaybackStatus.Playing => L.T("(LIVE)", "(直播中)"),

@@ -48,7 +48,11 @@ public enum ListenerPlaybackStatus
 }
 
 /// <summary>Atomic UI-facing state of the one listening playback engine.</summary>
-public sealed record ListenerPlaybackView(ListenerPlaybackStatus Status, string? TargetPath, PlaybackPosition? Position);
+public sealed record ListenerPlaybackView(
+    ListenerPlaybackStatus Status,
+    string? TargetPath,
+    PlaybackPosition? Position,
+    LiveLyricSnapshot? LiveLyric = null);
 
 /// <summary>
 /// ListeningManager coordinates listening to songs streamed from other players, via IPC.
@@ -588,19 +592,19 @@ public class ListeningManager : IAsyncDisposable
         if (activeId is not { } sourceId || active is null)
         {
             playbackTarget = null;
-            PublishPlayback(new ListenerPlaybackView(ListenerPlaybackStatus.Idle, null, null));
+            PublishPlayback(new ListenerPlaybackView(ListenerPlaybackStatus.Idle, null, null, null));
             return;
         }
 
         var target = new PlaybackTarget(sourceId, active.Data.CursorEpoch, active.Data.FilePath);
         if (target == playbackTarget) return;
         playbackTarget = target;
-        PublishPlayback(new ListenerPlaybackView(ListenerPlaybackStatus.Loading, target.Path, null));
+        PublishPlayback(new ListenerPlaybackView(ListenerPlaybackStatus.Loading, target.Path, null, null));
     }
 
     private void MarkPlayback(ListenerPlaybackStatus status)
     {
-        PublishPlayback(playback with { Status = status, Position = null });
+        PublishPlayback(playback with { Status = status, Position = null, LiveLyric = null });
     }
 
     private void PublishEngineSnapshot(EngineSnapshot snapshot)
@@ -617,12 +621,12 @@ public class ListeningManager : IAsyncDisposable
 
         ListenerPlaybackView next;
         if (current.TargetPath is null)
-            next = new ListenerPlaybackView(ListenerPlaybackStatus.Idle, null, null);
+            next = new ListenerPlaybackView(ListenerPlaybackStatus.Idle, null, null, null);
         else if (snapshot.Path != current.TargetPath)
         {
             next = current.Status is ListenerPlaybackStatus.Ended or ListenerPlaybackStatus.Failed
                        ? current
-                       : current with { Status = ListenerPlaybackStatus.Loading, Position = null };
+                       : current with { Status = ListenerPlaybackStatus.Loading, Position = null, LiveLyric = null };
         }
         else
         {
@@ -632,13 +636,15 @@ public class ListeningManager : IAsyncDisposable
                 {
                     Status = ListenerPlaybackStatus.Playing,
                     Position = snapshot.Position,
+                    LiveLyric = snapshot.LiveLyric,
                 },
                 PlaybackState.Paused => current with
                 {
                     Status = ListenerPlaybackStatus.Paused,
                     Position = snapshot.Position,
+                    LiveLyric = snapshot.LiveLyric,
                 },
-                _ => current with { Status = ListenerPlaybackStatus.Loading, Position = snapshot.Position },
+                _ => current with { Status = ListenerPlaybackStatus.Loading, Position = snapshot.Position, LiveLyric = null },
             };
         }
 

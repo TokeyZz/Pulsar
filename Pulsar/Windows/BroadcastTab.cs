@@ -44,6 +44,9 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
     private static readonly int[] LiveBitrateOptions = [96, 128, 160, 192];
 
+    private static readonly string RelayGuideUrl =
+        "https://github.com/TokeyZz/Pulsar#" + Uri.EscapeDataString("自建免费-cloudflare-workers-中继部署教程含完整源码");
+
     private static string[] GetBarModeLabels() =>
     [
         L.T("While broadcasting", "播歌时显示"),
@@ -292,6 +295,11 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
         UiUtil.SectionHeader(theme, L.T("STREAM TRANSPORT", "实时流传输"));
 
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetColorU32(ImGuiCol.TextDisabled)))
+        {
+            ImGui.TextWrapped(L.T("Broadcasters must enter a server URL.", "播放端需要填写服务器连接"));
+        }
+
         var transportLabels = GetLiveTransportModeLabels();
         var transportIdx = (int)cfg.LiveTransportMode;
         ImGui.SetNextItemWidth(-1f);
@@ -304,12 +312,23 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         if (cfg.LiveTransportMode == LiveTransportMode.Relay)
         {
             var relayUrl = cfg.LiveRelayBaseUrl ?? "";
-            ImGui.SetNextItemWidth(-1f);
+            var guideLabel = L.T("Free Relay Guide", "白嫖服务器教程");
+            var guideBtnW = ImGui.CalcTextSize(guideLabel).X + (ImGui.GetStyle().FramePadding.X * 2f);
+            ImGui.SetNextItemWidth(MathF.Max(80f * ImGuiHelpers.GlobalScale,
+                                             ImGui.GetContentRegionAvail().X - guideBtnW - ImGui.GetStyle().ItemSpacing.X));
             if (ImGui.InputTextWithHint("##liveRelayUrl", "wss://your-worker.workers.dev", ref relayUrl, 256))
             {
                 cfg.LiveRelayBaseUrl = relayUrl;
                 cfg.Save();
             }
+
+            ImGui.SameLine();
+            if (ImGui.Button($"{guideLabel}##liveRelayGuide", new Vector2(guideBtnW, 0)))
+                Dalamud.Utility.Util.OpenLink(RelayGuideUrl);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(L.T(
+                    "Open the GitHub tutorial for deploying a free Cloudflare Workers relay",
+                    "在浏览器打开 GitHub 免费 Cloudflare Workers 中继部署教程"));
 
             var relayToken = cfg.LiveRelayToken ?? "";
             ImGui.SetNextItemWidth(-1f);
@@ -453,6 +472,94 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             if (ImGui.SmallButton($"{L.T("Copy Stream URL", "复制流地址")}##liveCopyUrl"))
                 ImGui.SetClipboardText(source.ActiveSubscribeUrl);
         }
+
+        DrawLiveLyricsSection(cfg, source);
+    }
+
+    private void DrawLiveLyricsSection(Configuration cfg, Broadcast.LiveCapture.LiveCaptureSource source)
+    {
+        UiUtil.SectionHeader(theme, L.T("LIVE LYRICS", "实时歌词同步"));
+
+        var lyricsEnabled = cfg.LiveLyricsEnabled;
+        if (ImGui.Checkbox($"{L.T("Enable Live Lyrics (Overhead 3D projection)", "启用实时歌词（头顶投影同步）")}##liveLyricsEnabled", ref lyricsEnabled))
+        {
+            cfg.LiveLyricsEnabled = lyricsEnabled;
+            cfg.Save();
+            ReloadLiveCapture();
+        }
+
+        if (!cfg.LiveLyricsEnabled) return;
+
+        var lyric = source.HostStatus.CurrentLyric;
+        if (lyric is null || string.IsNullOrWhiteSpace(lyric.TrackTitle))
+        {
+            ImGui.TextDisabled(L.T(
+                "Waiting for a song to start playing in QQ Music / NetEase Cloud Music...",
+                "等待 QQ 音乐 / 网易云音乐开始播放歌曲..."));
+        }
+        else
+        {
+            var srcBadge = lyric.Source switch
+            {
+                "QQMusic" => L.T("QQ Music", "QQ音乐"),
+                "NetEase" => L.T("NetEase", "网易云"),
+                "LRCLIB" => "LRCLIB",
+                "Loading" => L.T("Searching...", "搜索中..."),
+                _ => L.T("No synced lyrics", "未匹配到滚动歌词"),
+            };
+            var timelineBadge = lyric.HasTimeline
+                ? L.T("SMTC Timeline", "SMTC 精确时间轴")
+                : L.T("Local Clock", "本地估算时间轴");
+
+            var srcCol = lyric.HasSyncedLyrics
+                ? new Vector4(0.35f, 0.85f, 0.50f, 1f)
+                : lyric.Source == "Loading"
+                    ? new Vector4(0.95f, 0.78f, 0.30f, 1f)
+                    : new Vector4(0.75f, 0.65f, 0.65f, 1f);
+
+            ImGui.TextColored(srcCol, $"{L.T("Source", "词库")}: {srcBadge}");
+            ImGui.SameLine();
+            ImGui.TextDisabled($"| {timelineBadge}");
+
+            if (!string.IsNullOrWhiteSpace(lyric.Line))
+            {
+                ImGui.TextWrapped(lyric.Line);
+                if (!string.IsNullOrWhiteSpace(lyric.Translation))
+                    ImGui.TextDisabled(lyric.Translation);
+            }
+            else if (lyric.HasSyncedLyrics)
+            {
+                ImGui.TextDisabled(L.T("(Intro / Instrumental)", "（前奏 / 间奏中）"));
+            }
+        }
+
+        ImGui.TextDisabled($"{L.T("Timing Offset", "时间偏移")}: {cfg.LiveLyricOffsetMs / 1000.0:+0.0;-0.0;0.0}s");
+        ImGui.SameLine();
+
+        void NudgeOffset(int deltaMs)
+        {
+            cfg.LiveLyricOffsetMs = Math.Clamp(cfg.LiveLyricOffsetMs + deltaMs, -30_000, 30_000);
+            cfg.Save();
+            _ = source.SetLyricOffsetAsync(cfg.LiveLyricOffsetMs);
+        }
+
+        if (ImGui.SmallButton("-1s##lyricOffM1")) NudgeOffset(-1000);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("-0.2s##lyricOffM02")) NudgeOffset(-200);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("0##lyricOff0"))
+        {
+            cfg.LiveLyricOffsetMs = 0;
+            cfg.Save();
+            _ = source.SetLyricOffsetAsync(0);
+        }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("+0.2s##lyricOffP02")) NudgeOffset(200);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("+1s##lyricOffP1")) NudgeOffset(1000);
+        ImGui.SameLine();
+        if (ImGui.SmallButton($"{L.T("Align 0:00", "归零重对齐")}##lyricResetClock"))
+            _ = source.ResetLyricClockAsync(0);
     }
 
     private void DrawFolder()

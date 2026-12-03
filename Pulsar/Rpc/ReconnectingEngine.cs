@@ -132,6 +132,12 @@ public sealed class ReconnectingEngine : IRemoteEngine, IAsyncDisposable
     public Task SetLiveProxyAsync(LiveProxyConfig proxy, CancellationToken ct) =>
         Live.SetLiveProxyAsync(proxy, ct);
 
+    public Task SetLiveLyricOffsetAsync(int offsetMs, CancellationToken ct) =>
+        Live.SetLiveLyricOffsetAsync(offsetMs, ct);
+
+    public Task ResetLiveLyricClockAsync(long positionMs, CancellationToken ct) =>
+        Live.ResetLiveLyricClockAsync(positionMs, ct);
+
     private void TrackUpdate(EngineSnapshot update)
     {
         lock (updateLock)

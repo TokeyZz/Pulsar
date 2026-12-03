@@ -145,6 +145,27 @@ public sealed class FilePlayer
         }
     }
 
+    private void ReportLiveLyric(long playbackId, LiveLyricSnapshot? lyric)
+    {
+        while (true)
+        {
+            var current = Snapshot;
+            if (current.PlaybackId != playbackId || current.State == PlaybackState.Stopped)
+                return;
+            var next = current with
+            {
+                LiveLyric = lyric,
+                ObservedAt = DateTimeOffset.UtcNow,
+                Sequence = Interlocked.Increment(ref nextSequence),
+            };
+            if (ReferenceEquals(Interlocked.CompareExchange(ref published, next, current), current))
+            {
+                RaiseUpdated(next);
+                return;
+            }
+        }
+    }
+
     private async Task Unload(
         IWavePlayer? device, IDisposable? reader, TaskCompletionSource? trackEnded, bool started)
     {
@@ -226,6 +247,7 @@ public sealed class FilePlayer
                         Position = null,
                         ObservedAt = DateTimeOffset.UtcNow,
                         TerminalReason = reason,
+                        LiveLyric = null,
                     });
                     // The playback identity is captured before unload; Update preserves it.
                     if (terminal.PlaybackId == endedPlaybackId) RaiseUpdated(terminal);
@@ -270,7 +292,10 @@ public sealed class FilePlayer
 
                                 if (cmd is LoadCommand && LiveStreamProtocol.IsLiveStreamUrl(path))
                                 {
-                                    var liveProvider = new LiveOpusWaveProvider(path, () => liveProxy);
+                                    var liveProvider = new LiveOpusWaveProvider(
+                                        path,
+                                        () => liveProxy,
+                                        meta => ReportLiveLyric(playbackId, meta));
                                     activeLiveProvider = liveProvider;
                                     streamResource = liveProvider;
                                     initialPosition = new PlaybackPosition(TimeSpan.Zero, TimeSpan.Zero);
@@ -372,6 +397,7 @@ public sealed class FilePlayer
                                 Position = null,
                                 ObservedAt = DateTimeOffset.UtcNow,
                                 TerminalReason = null,
+                                LiveLyric = null,
                             });
                             RaiseUpdated(stopped);
                             break;
@@ -505,7 +531,8 @@ public sealed class FilePlayer
             var terminal = Update(current => new EngineSnapshot(
                                       PlaybackState.Stopped, null, current.LastError, null,
                                       DateTimeOffset.UtcNow, playbackId,
-                                      TerminalReason: EndReason.Failed));
+                                      TerminalReason: EndReason.Failed,
+                                      LiveLyric: null));
             RaiseUpdated(terminal);
         }
 

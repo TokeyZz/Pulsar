@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using System.Text.Json;
 
 namespace Pulsar.Common.Api;
 
@@ -8,6 +9,12 @@ public static class LiveStreamProtocol
     public const byte PacketTypeAudioBatch = 0x01;
     public const byte PacketTypeHeartbeat = 0x02;
     public const byte PacketTypeMetadata = 0x03;
+
+    private static readonly JsonSerializerOptions MetadataJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
 
     public const int DefaultSampleRate = 48000;
     public const int DefaultChannels = 2;
@@ -127,5 +134,31 @@ public static class LiveStreamProtocol
         buf[0] = PacketTypeMetadata;
         Buffer.BlockCopy(utf8, 0, buf, 1, utf8.Length);
         return buf;
+    }
+
+    public static bool TryDecodeMetadata(ReadOnlySpan<byte> data, out string json)
+    {
+        json = string.Empty;
+        if (data.Length <= 1 || data[0] != PacketTypeMetadata) return false;
+        json = Encoding.UTF8.GetString(data[1..]);
+        return true;
+    }
+
+    public static byte[] EncodeLyricMetadata(LiveLyricSnapshot snapshot) =>
+        EncodeMetadata(JsonSerializer.Serialize(snapshot, MetadataJsonOptions));
+
+    public static bool TryDecodeLyricMetadata(ReadOnlySpan<byte> data, out LiveLyricSnapshot? snapshot)
+    {
+        snapshot = null;
+        if (!TryDecodeMetadata(data, out var json)) return false;
+        try
+        {
+            snapshot = JsonSerializer.Deserialize<LiveLyricSnapshot>(json, MetadataJsonOptions);
+            return snapshot is not null;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

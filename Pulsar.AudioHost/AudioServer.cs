@@ -92,6 +92,18 @@ public class AudioServer : IRemoteEngine, IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    public Task SetLiveLyricOffsetAsync(int offsetMs, CancellationToken ct)
+    {
+        liveCapture.SetLyricOffset(offsetMs);
+        return Task.CompletedTask;
+    }
+
+    public Task ResetLiveLyricClockAsync(long positionMs, CancellationToken ct)
+    {
+        liveCapture.ResetLyricClock(positionMs);
+        return Task.CompletedTask;
+    }
+
     public event EventHandler<EngineSnapshot>? OnUpdated;
 
     public async ValueTask DisposeAsync()

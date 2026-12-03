@@ -6,7 +6,16 @@ using Windows.Media.Control;
 
 namespace Pulsar.AudioHost.Capture;
 
-internal sealed record HostSmtcSnapshot(string Title, string Artist, string Album, bool IsPlaying);
+internal sealed record HostSmtcSnapshot(
+    string Title,
+    string Artist,
+    string Album,
+    bool IsPlaying,
+    long PositionMs = -1,
+    long DurationMs = 0,
+    DateTimeOffset? TimelineUpdatedAt = null,
+    string? SourceApp = null,
+    bool IsFromSmtc = true);
 
 /// <summary>
 /// Reads currently playing track metadata directly inside the standalone Pulsar.AudioHost process.
@@ -84,7 +93,7 @@ internal sealed class HostSmtcReader : IAsyncDisposable
 
             try
             {
-                await Task.Delay(1000, ct);
+                await Task.Delay(500, ct);
             }
             catch (OperationCanceledException)
             {
@@ -155,7 +164,35 @@ internal sealed class HostSmtcReader : IAsyncDisposable
 
             var playback = best.GetPlaybackInfo();
             var isPlaying = playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-            return new HostSmtcSnapshot(title, artist, props?.AlbumTitle?.Trim() ?? "", isPlaying);
+
+            long posMs = -1;
+            long durMs = 0;
+            DateTimeOffset? updatedAt = null;
+            try
+            {
+                var timeline = best.GetTimelineProperties();
+                if (timeline is not null && timeline.EndTime > TimeSpan.Zero && timeline.LastUpdatedTime.Year > 2000)
+                {
+                    posMs = (long)Math.Max(0, timeline.Position.TotalMilliseconds);
+                    durMs = (long)Math.Max(0, timeline.EndTime.TotalMilliseconds);
+                    updatedAt = timeline.LastUpdatedTime;
+                }
+            }
+            catch
+            {
+                // Some players don't expose timeline properties.
+            }
+
+            return new HostSmtcSnapshot(
+                title,
+                artist,
+                props?.AlbumTitle?.Trim() ?? "",
+                isPlaying,
+                posMs,
+                durMs,
+                updatedAt,
+                best.SourceAppUserModelId,
+                IsFromSmtc: true);
         }
         catch
         {
@@ -228,6 +265,7 @@ internal sealed class HostSmtcReader : IAsyncDisposable
             if (pidToName.Count == 0) return null;
 
             string? bestTitle = null;
+            string? bestProcName = null;
             var bestScore = int.MinValue;
             var titleBuf = new StringBuilder(512);
             var classBuf = new StringBuilder(256);
@@ -256,6 +294,7 @@ internal sealed class HostSmtcReader : IAsyncDisposable
                 {
                     bestScore = score;
                     bestTitle = rawTitle;
+                    bestProcName = procName;
                 }
 
                 return true;
@@ -266,7 +305,7 @@ internal sealed class HostSmtcReader : IAsyncDisposable
             var (title, artist) = ParseWindowTrackTitle(bestTitle);
             if (string.IsNullOrWhiteSpace(title)) return null;
 
-            return new HostSmtcSnapshot(title, artist, "", IsPlaying: true);
+            return new HostSmtcSnapshot(title, artist, "", IsPlaying: true, SourceApp: bestProcName, IsFromSmtc: false);
         }
         catch (Exception ex)
         {

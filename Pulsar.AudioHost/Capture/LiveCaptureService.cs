@@ -29,11 +29,21 @@ internal sealed class LiveCaptureService : IAsyncDisposable
     private Task? publishTask;
     private ProcessLoopbackCapture? capture;
     private DirectRelayServer? directServer;
+    private LiveLyricTracker? lyricTracker;
     private Channel<byte[]>? outboundQueue;
     private volatile string? captureError;
     private volatile LiveProxyConfig liveProxy = new();
+    private volatile byte[]? lastMetadataPacket;
+    private long lastAudibleUtcTicks;
 
     private volatile LiveCaptureStatus status = new(false, "Idle", null, 0, null, 128, 0, 0, 0f);
+
+    private bool IsAudioAudible =>
+        (DateTimeOffset.UtcNow.Ticks - Interlocked.Read(ref lastAudibleUtcTicks)) < TimeSpan.FromSeconds(3.5).Ticks;
+
+    public void SetLyricOffset(int offsetMs) => lyricTracker?.SetOffsetMs(offsetMs);
+
+    public void ResetLyricClock(long positionMs) => lyricTracker?.ResetClock(positionMs);
 
     public void SetLiveProxy(LiveProxyConfig proxy)
     {
@@ -55,14 +65,16 @@ internal sealed class LiveCaptureService : IAsyncDisposable
         {
             var cur = status;
             var smtc = smtcReader.Current;
+            var lyric = lyricTracker?.CurrentSnapshot;
             return smtc is null
-                       ? cur
+                       ? cur with { CurrentLyric = lyric }
                        : cur with
                        {
                            SmtcTitle = smtc.Title,
                            SmtcArtist = smtc.Artist,
                            SmtcAlbum = smtc.Album,
                            SmtcIsPlaying = smtc.IsPlaying,
+                           CurrentLyric = lyric,
                        };
         }
     }
@@ -147,6 +159,7 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                     var rms = MathF.Sqrt((float)(sumSq / FrameShorts));
                     if (rms > noiseGateRms)
                     {
+                        Interlocked.Exchange(ref lastAudibleUtcTicks, DateTimeOffset.UtcNow.Ticks);
                         var desiredGain = Math.Clamp(targetRms / rms, 1.0f, maxGain);
                         // Also cap gain so peaks don't smash the limiter unnecessarily.
                         if (rawPeak > 0.0001f)
@@ -214,6 +227,22 @@ internal sealed class LiveCaptureService : IAsyncDisposable
 
             capture = new ProcessLoopbackCapture(pid, OnPcm, OnCaptureError);
             capture.Start();
+
+            if (config.EnableLyrics)
+            {
+                var queue = outboundQueue;
+                lyricTracker = new LiveLyricTracker(
+                    smtcReader,
+                    () => IsAudioAudible,
+                    () => liveProxy,
+                    snap =>
+                    {
+                        var pkt = LiveStreamProtocol.EncodeLyricMetadata(snap);
+                        lastMetadataPacket = pkt;
+                        queue.Writer.TryWrite(pkt);
+                    },
+                    config.LyricOffsetMs);
+            }
 
             publishTask = config.TransportMode == LiveTransportMode.DirectHost
                               ? RunDirectPublishLoopAsync(directServer!, outboundQueue.Reader, token)
@@ -312,6 +341,11 @@ internal sealed class LiveCaptureService : IAsyncDisposable
 
                 // Drain stale packets buffered while disconnected.
                 while (reader.TryRead(out _)) { }
+
+                if (lastMetadataPacket is { } meta && ws.State == WebSocketState.Open)
+                {
+                    await ws.SendAsync(meta, WebSocketMessageType.Binary, true, attemptToken);
+                }
 
                 // Background receive task to detect clean server close promptly.
                 using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(attemptToken);
@@ -415,6 +449,13 @@ internal sealed class LiveCaptureService : IAsyncDisposable
 
         capture?.Dispose();
         capture = null;
+
+        if (lyricTracker is not null)
+        {
+            await lyricTracker.DisposeAsync();
+            lyricTracker = null;
+        }
+        lastMetadataPacket = null;
 
         if (publishTask is not null)
         {

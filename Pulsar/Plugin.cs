@@ -37,6 +37,12 @@ public sealed class Plugin : IAsyncDalamudPlugin
     [PluginService]
     internal static ITextureProvider TextureProvider { get; private set; } = null!;
 
+    [PluginService]
+    internal static IGameGui GameGui { get; private set; } = null!;
+
+    [PluginService]
+    internal static ICondition Condition { get; private set; } = null!;
+
     // These three have internal setters (not private): Pulsar.Tests installs fakes for them.
     [PluginService]
     internal static IPluginLog Log { get; set; } = null!;
@@ -68,6 +74,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     public readonly WindowSystem WindowSystem = new("Pulsar");
     private MainWindow MainWindow { get; init; }
+    private OverheadLyricsOverlay OverheadLyrics { get; init; }
 
     private ReconnectingEngine? ListenEngine { get; set; }
     private ReconnectingEngine? BroadcastEngine { get; set; }
@@ -81,6 +88,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         Monitor = new MonitorVolume(Configuration);
 
         MainWindow = new MainWindow(this);
+        OverheadLyrics = new OverheadLyricsOverlay(this, MainWindow.Theme);
         WindowSystem.AddWindow(MainWindow);
         WindowSystem.AddWindow(new ListeningBar(this, MainWindow.Theme));
         WindowSystem.AddWindow(new BroadcastBar(this, MainWindow.Theme));
@@ -94,6 +102,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         });
 
         PluginInterface.UiBuilder.Draw += WindowSystem.Draw;
+        PluginInterface.UiBuilder.Draw += OverheadLyrics.Draw;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleMainUi;
         PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
     }
@@ -188,6 +197,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
     // But whatever.)
     public void FrameworkDispose()
     {
+        PluginInterface.UiBuilder.Draw -= OverheadLyrics.Draw;
         PluginInterface.UiBuilder.Draw -= WindowSystem.Draw;
         PluginInterface.UiBuilder.OpenConfigUi -= ToggleMainUi;
         PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;

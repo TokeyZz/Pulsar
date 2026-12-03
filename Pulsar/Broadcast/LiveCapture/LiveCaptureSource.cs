@@ -26,7 +26,9 @@ public sealed record LiveCaptureSettings(
     string DirectPublicUrl,
     int DirectListenPort,
     int BitrateKbps,
-    LiveProxyConfig? Proxy = null);
+    LiveProxyConfig? Proxy = null,
+    bool EnableLyrics = true,
+    int LyricOffsetMs = 0);
 
 /// <summary>
 /// IMusicSource backed by out-of-process WASAPI Process Loopback capture + Opus WebSocket streaming
@@ -72,6 +74,31 @@ public sealed class LiveCaptureSource : IMusicSource
         placeholderPath = PlaceholderAudioFile.EnsureCreated(configDirectory);
         settings = initialSettings;
         statusPollTask = Task.Run(() => PollLoopAsync(cts.Token));
+    }
+
+    public async Task SetLyricOffsetAsync(int offsetMs)
+    {
+        settings = settings with { LyricOffsetMs = offsetMs };
+        try
+        {
+            await audioHost.SetLiveLyricOffsetAsync(offsetMs, cts.Token);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Debug("SetLiveLyricOffsetAsync failed: {msg}", ex.Message);
+        }
+    }
+
+    public async Task ResetLyricClockAsync(long positionMs = 0)
+    {
+        try
+        {
+            await audioHost.ResetLiveLyricClockAsync(positionMs, cts.Token);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Debug("ResetLiveLyricClockAsync failed: {msg}", ex.Message);
+        }
     }
 
     public async Task RefreshProcessesAsync(CancellationToken ct = default)
@@ -207,7 +234,9 @@ public sealed class LiveCaptureSource : IMusicSource
             roomId,
             settings.BitrateKbps,
             FramesPerBatch: 5,
-            Proxy: settings.Proxy);
+            Proxy: settings.Proxy,
+            EnableLyrics: settings.EnableLyrics,
+            LyricOffsetMs: settings.LyricOffsetMs);
 
         try
         {
@@ -331,7 +360,7 @@ public sealed class LiveCaptureSource : IMusicSource
         {
             try
             {
-                await Task.Delay(500, ct);
+                await Task.Delay(broadcastActive ? 200 : 500, ct);
                 tick++;
 
                 try
@@ -360,7 +389,7 @@ public sealed class LiveCaptureSource : IMusicSource
                 if (broadcastActive)
                 {
                     // Continuously watch target process: auto-attach if player opens later, or re-attach if player restarts with a new PID.
-                    if (tick % 6 == 0)
+                    if (tick % 15 == 0)
                     {
                         await RefreshProcessesAsync(ct);
                         await gate.WaitAsync(ct);
