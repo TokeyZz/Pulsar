@@ -72,6 +72,20 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
             plugin.RefreshBgmMute();
         });
 
+        UiUtil.SectionHeader(theme, L.T("CONTROL BARS", "悬浮控制条"));
+        var opacity = Math.Clamp(plugin.Configuration.ControlBarOpacity, ControlBar.MinOpacity, 1f);
+        var r = UiUtil.TrackBox(theme, "##bar-opacity", ImGui.GetContentRegionAvail().X,
+                                L.T("Opacity", "不透明度"), $"{opacity * 100f:0}%",
+                                ref opacity, 1f, true, true);
+        plugin.Configuration.ControlBarOpacity = MathF.Max(ControlBar.MinOpacity, MathF.Round(opacity, 2));
+        if (r.Deactivated) plugin.Configuration.Save();
+        DrawCheckbox($"{L.T("Make bar fully opaque on mouseover", "鼠标悬停在控制条上时恢复完全不透明")}##barHoverOpaque",
+                     plugin.Configuration.ControlBarOpaqueOnHover,
+                     value => plugin.Configuration.ControlBarOpaqueOnHover = value);
+        DrawCheckbox($"{L.T("Lock control bars position & size", "锁定悬浮控制条位置与大小")}##barLock",
+                     plugin.Configuration.LockControlBars,
+                     value => plugin.Configuration.LockControlBars = value);
+
         UiUtil.SectionHeader(theme, L.T("NOTIFICATIONS", "聊天栏提醒"));
         ImGui.TextDisabled(L.T("Notify when nearby broadcaster is detected:", "检测到附近有人播歌时提醒："));
         DrawCheckbox($"{L.T("Normally", "正常情况")}##notifyNormal", plugin.Configuration.NotifyNearbyBroadcaster,
