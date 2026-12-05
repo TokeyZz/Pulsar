@@ -384,6 +384,13 @@ internal sealed class LiveCaptureService : IAsyncDisposable
             }
             catch (Exception ex)
             {
+                if (IsRoomConflictError(ex))
+                {
+                    Log.Warning("Relay room conflict (409) for {url}: {msg}", SanitizeUrlForLog(publishUrl), ex.Message);
+                    status = status with { State = "Conflict", Error = ex.Message };
+                    return;
+                }
+
                 Log.Warning(ex, "Relay publisher WebSocket error (proxy={proxy}); retrying in {ms}ms",
                             LiveProxyHelper.DescribeForLog(proxy), backoffMs);
                 status = status with { State = "Reconnecting", Error = ex.Message };
@@ -430,6 +437,21 @@ internal sealed class LiveCaptureService : IAsyncDisposable
         {
             // socket closed or cancelled
         }
+    }
+
+    private static bool IsRoomConflictError(Exception ex)
+    {
+        for (var cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is HttpRequestException hre && hre.StatusCode == HttpStatusCode.Conflict)
+                return true;
+            if (cur is WebSocketException &&
+                (cur.Message.Contains("409", StringComparison.Ordinal) ||
+                 cur.Message.Contains("Conflict", StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+
+        return false;
     }
 
     private static string SanitizeUrlForLog(string url)

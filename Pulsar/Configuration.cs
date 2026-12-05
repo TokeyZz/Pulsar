@@ -4,6 +4,8 @@ using Pulsar.Broadcast.LiveCapture;
 using Pulsar.Common.Api;
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
 using Pulsar.Broadcast.Beefweb;
 
 namespace Pulsar;
@@ -106,8 +108,10 @@ public class Configuration : IPluginConfiguration
     public LiveTransportMode LiveTransportMode { get; set; } = LiveTransportMode.Relay;
     public string LiveRelayBaseUrl { get; set; } = "";
     public string LiveRelayToken { get; set; } = "";
-    public string LiveRoomId { get; set; } = Guid.NewGuid().ToString("N")[..8];
-    public string LiveRoomKey { get; set; } = Guid.NewGuid().ToString("N")[..12];
+    public string LiveRoomSalt { get; set; } = "";
+    // Legacy fields kept for backwards-compatible config deserialization; rooms are auto-derived from LiveRoomSalt + local character hash.
+    public string LiveRoomId { get; set; } = "";
+    public string LiveRoomKey { get; set; } = "";
     public string LiveDirectPublicUrl { get; set; } = "";
     public int LiveDirectListenPort { get; set; } = 17890;
     public int LiveBitrateKbps { get; set; } = 128;
@@ -148,24 +152,55 @@ public class Configuration : IPluginConfiguration
             string.IsNullOrWhiteSpace(LiveProxyUsername) ? null : LiveProxyUsername.Trim(),
             string.IsNullOrEmpty(LiveProxyPassword) ? null : LiveProxyPassword);
 
+    public string EnsureLiveRoomSalt()
+    {
+        if (!string.IsNullOrWhiteSpace(LiveRoomSalt))
+            return LiveRoomSalt;
+
+        LiveRoomSalt = Guid.NewGuid().ToString("N")[..16];
+        if (Plugin.PluginInterface is not null)
+            Save();
+        return LiveRoomSalt;
+    }
+
+    /// <summary>
+    /// Deterministically derives an opaque relay room ID and publish key from a local random salt
+    /// and an optional character identity via SHA-256. No plaintext identity ever leaves the client.
+    /// </summary>
+    public static (string RoomId, string RoomKey) DeriveAutoRoomCredentials(
+        string salt, string? characterIdentity, int conflictNonce = 0)
+    {
+        var effectiveSalt = string.IsNullOrWhiteSpace(salt) ? "fallback" : salt.Trim();
+        var scope = string.IsNullOrWhiteSpace(characterIdentity)
+                        ? $"machine:{Environment.MachineName}"
+                        : characterIdentity.Trim();
+        var roomHash = SHA256.HashData(Encoding.UTF8.GetBytes($"pulsar-room-v1:{effectiveSalt}:{scope}:{conflictNonce}"));
+        var keyHash = SHA256.HashData(Encoding.UTF8.GetBytes($"pulsar-key-v1:{effectiveSalt}:{scope}:{conflictNonce}"));
+        return (
+            Convert.ToHexString(roomHash)[..10].ToLowerInvariant(),
+            Convert.ToHexString(keyHash)[..16].ToLowerInvariant()
+        );
+    }
+
     public LiveCaptureSettings BuildLiveCaptureSettings()
     {
-        if (string.IsNullOrWhiteSpace(LiveRoomId)) LiveRoomId = Guid.NewGuid().ToString("N")[..8];
-        if (string.IsNullOrWhiteSpace(LiveRoomKey)) LiveRoomKey = Guid.NewGuid().ToString("N")[..12];
+        var salt = EnsureLiveRoomSalt();
+        var (roomId, roomKey) = DeriveAutoRoomCredentials(salt, null, 0);
         return new LiveCaptureSettings(
             LiveTargetMode,
             LiveTargetProcessName,
             LiveTransportMode,
             LiveRelayBaseUrl,
             string.IsNullOrWhiteSpace(LiveRelayToken) ? null : LiveRelayToken,
-            LiveRoomId,
-            LiveRoomKey,
+            roomId,
+            roomKey,
             LiveDirectPublicUrl,
             LiveDirectListenPort,
             LiveBitrateKbps,
             BuildLiveProxyConfig(),
             LiveLyricsEnabled,
-            LiveLyricOffsetMs);
+            LiveLyricOffsetMs,
+            RoomSalt: salt);
     }
 
     // The below exists just to make saving less cumbersome

@@ -28,7 +28,8 @@ public sealed record LiveCaptureSettings(
     int BitrateKbps,
     LiveProxyConfig? Proxy = null,
     bool EnableLyrics = true,
-    int LyricOffsetMs = 0);
+    int LyricOffsetMs = 0,
+    string? RoomSalt = null);
 
 /// <summary>
 /// IMusicSource backed by out-of-process WASAPI Process Loopback capture + Opus WebSocket streaming
@@ -45,11 +46,15 @@ public sealed class LiveCaptureSource : IMusicSource
     private readonly CancellationTokenSource cts = new();
     private readonly Task statusPollTask;
 
+    private const int MaxConflictRetries = 5;
+
     private LiveCaptureSettings settings;
     private bool broadcastActive;
     private string? activeSubscribeUrl;
     private string? activeProcessName;
     private int activeProcessId;
+    private int conflictNonce;
+    private bool conflictExhausted;
     private SourceCursor? liveCursor;
     private SmtcTrackInfo? lastHostSmtc;
 
@@ -167,8 +172,14 @@ public sealed class LiveCaptureSource : IMusicSource
     private async Task StartCaptureLockedAsync(bool newCursor)
     {
         lastError = null;
+        conflictExhausted = false;
 
-        var roomId = string.IsNullOrWhiteSpace(settings.RoomId) ? "default" : settings.RoomId.Trim();
+        var charIdentity = await Plugin.ResolveLocalCharacterIdentityAsync(cts.Token);
+        var (roomId, roomKey) = !string.IsNullOrWhiteSpace(settings.RoomSalt)
+                                    ? Configuration.DeriveAutoRoomCredentials(settings.RoomSalt, charIdentity, conflictNonce)
+                                    : (string.IsNullOrWhiteSpace(settings.RoomId) ? "default" : settings.RoomId.Trim(),
+                                       settings.RoomKey);
+
         string publishUrl;
         string subscribeUrl;
 
@@ -184,7 +195,7 @@ public sealed class LiveCaptureSource : IMusicSource
                 return;
             }
 
-            publishUrl = LiveStreamProtocol.BuildPublishUrl(settings.RelayBaseUrl, roomId, settings.RoomKey, settings.RelayToken);
+            publishUrl = LiveStreamProtocol.BuildPublishUrl(settings.RelayBaseUrl, roomId, roomKey, settings.RelayToken);
             subscribeUrl = LiveStreamProtocol.BuildSubscribeUrl(settings.RelayBaseUrl, roomId);
         }
         else
@@ -241,6 +252,7 @@ public sealed class LiveCaptureSource : IMusicSource
         try
         {
             await audioHost.StartLiveCaptureAsync(rpcConfig, cts.Token);
+            hostStatus = hostStatus with { State = "Connecting", Error = null };
             activeProcessId = pid;
             activeProcessName = procName;
             activeSubscribeUrl = subscribeUrl;
@@ -264,6 +276,8 @@ public sealed class LiveCaptureSource : IMusicSource
         activeSubscribeUrl = null;
         activeProcessId = 0;
         activeProcessName = null;
+        conflictNonce = 0;
+        conflictExhausted = false;
         liveCursor = null;
         frame = null;
         lastError = null;
@@ -407,6 +421,38 @@ public sealed class LiveCaptureSource : IMusicSource
 
                 if (broadcastActive)
                 {
+                    // Auto-avoid 409 room conflict by hopping to the next deterministic hashed fallback room.
+                    if (string.Equals(hostStatus.State, "Conflict", StringComparison.Ordinal) && !conflictExhausted)
+                    {
+                        await gate.WaitAsync(ct);
+                        try
+                        {
+                            if (broadcastActive && string.Equals(hostStatus.State, "Conflict", StringComparison.Ordinal))
+                            {
+                                if (conflictNonce < MaxConflictRetries)
+                                {
+                                    conflictNonce++;
+                                    Plugin.Log.Warning(
+                                        "LiveCapture relay room conflict (409); switching automatically to fallback slot #{slot}",
+                                        conflictNonce);
+                                    await StartCaptureLockedAsync(newCursor: true);
+                                }
+                                else
+                                {
+                                    conflictExhausted = true;
+                                    lastError = L.T(
+                                        "Relay room conflict persisted after automatic retries.",
+                                        "中继房间持续冲突，多次自动避让后仍失败，请稍后重试。");
+                                    OnChanged?.Invoke();
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            gate.Release();
+                        }
+                    }
+
                     // Continuously watch target process: auto-attach if player opens later, or re-attach if player restarts with a new PID.
                     if (tick % 15 == 0)
                     {

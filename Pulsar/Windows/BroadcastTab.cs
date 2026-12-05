@@ -364,23 +364,6 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             }
         }
 
-        var roomId = cfg.LiveRoomId ?? "";
-        var regenBtnW = 90f * ImGuiHelpers.GlobalScale;
-        ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - regenBtnW - ImGui.GetStyle().ItemSpacing.X);
-        if (ImGui.InputTextWithHint("##liveRoomId", L.T("Room ID", "房间号"), ref roomId, 64))
-        {
-            cfg.LiveRoomId = roomId;
-            cfg.Save();
-        }
-
-        ImGui.SameLine();
-        if (ImGui.Button($"{L.T("New Room", "随机房间")}##liveNewRoom", new Vector2(regenBtnW, 0)))
-        {
-            cfg.LiveRoomId = Guid.NewGuid().ToString("N")[..8];
-            cfg.LiveRoomKey = Guid.NewGuid().ToString("N")[..12];
-            dirty = true;
-        }
-
         var bitrateIdx = Array.IndexOf(LiveBitrateOptions, cfg.LiveBitrateKbps);
         if (bitrateIdx < 0) bitrateIdx = 1;
         var bitrateLabels = new[]
@@ -420,7 +403,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         var stateColor = st.State switch
         {
             "Streaming" => new Vector4(0.3f, 0.85f, 0.45f, 1f),
-            "Connecting" or "Reconnecting" => new Vector4(0.95f, 0.75f, 0.25f, 1f),
+            "Connecting" or "Reconnecting" or "Conflict" => new Vector4(0.95f, 0.75f, 0.25f, 1f),
             "Error" => new Vector4(0.95f, 0.35f, 0.35f, 1f),
             _ => new Vector4(0.65f, 0.65f, 0.65f, 1f),
         };
@@ -429,6 +412,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             "Streaming" => L.T("Streaming", "正在推流"),
             "Connecting" => L.T("Connecting", "正在连接"),
             "Reconnecting" => L.T("Reconnecting", "重连中"),
+            "Conflict" => L.T("Switching room...", "房间冲突，正在自动切换..."),
             "Error" => L.T("Error", "出错"),
             _ => L.T("Idle", "未启动"),
         };
@@ -466,7 +450,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         if (!string.IsNullOrWhiteSpace(err))
             ImGui.TextColored(new Vector4(0.95f, 0.4f, 0.4f, 1f), $"{L.T("Error", "错误")}: {err}");
 
-        if (!string.IsNullOrWhiteSpace(source.ActiveSubscribeUrl))
+        if (cfg.DebugMode && !string.IsNullOrWhiteSpace(source.ActiveSubscribeUrl))
         {
             ImGui.TextDisabled($"{L.T("Stream URL", "听众流地址")}: {source.ActiveSubscribeUrl}");
             if (ImGui.SmallButton($"{L.T("Copy Stream URL", "复制流地址")}##liveCopyUrl"))

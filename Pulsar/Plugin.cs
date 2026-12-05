@@ -43,6 +43,9 @@ public sealed class Plugin : IAsyncDalamudPlugin
     [PluginService]
     internal static ICondition Condition { get; private set; } = null!;
 
+    [PluginService]
+    internal static IPlayerState PlayerState { get; private set; } = null!;
+
     // These three have internal setters (not private): Pulsar.Tests installs fakes for them.
     [PluginService]
     internal static IPluginLog Log { get; set; } = null!;
@@ -262,4 +265,39 @@ public sealed class Plugin : IAsyncDalamudPlugin
     public void ToggleMainUi() => MainWindow.Toggle();
 
     internal void ToggleMainUi(MainTab tab) => MainWindow.Toggle(tab);
+
+    /// <summary>
+    /// Resolves a stable local identifier for the logged-in FFXIV character on the framework thread.
+    /// This value is only ever hashed locally with a random per-device salt and never transmitted in plaintext.
+    /// </summary>
+    internal static async Task<string?> ResolveLocalCharacterIdentityAsync(CancellationToken ct = default)
+    {
+        if (Framework is null) return null;
+        try
+        {
+            return await Framework.RunOnFrameworkThread(() =>
+            {
+                if (PlayerState is { IsLoaded: true })
+                {
+                    if (PlayerState.ContentId != 0)
+                        return $"cid:{PlayerState.ContentId:x16}";
+                    if (!string.IsNullOrWhiteSpace(PlayerState.CharacterName))
+                        return $"char:{PlayerState.CharacterName}@{PlayerState.HomeWorld.RowId}";
+                }
+
+                if (ObjectTable?.LocalPlayer is { } player)
+                {
+                    var name = player.Name.TextValue;
+                    if (!string.IsNullOrWhiteSpace(name))
+                        return $"char:{name}@{player.HomeWorld.RowId}";
+                }
+
+                return (string?)null;
+            }).WaitAsync(ct);
+        }
+        catch
+        {
+            return null;
+        }
+    }
 }
