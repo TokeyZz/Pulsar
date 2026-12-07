@@ -37,9 +37,13 @@ interface GraphQlQuotaData {
   viewer?: {
     accounts?: Array<{
       workers?: Array<{ sum?: { requests?: number } }>;
-      doInvocations?: Array<{ sum?: { requests?: number } }>;
+      doInvocations?: Array<{
+        dimensions?: { type?: string };
+        sum?: { requests?: number };
+      }>;
       doPeriodic?: Array<{
         sum?: {
+          duration?: number;
           activeTime?: number;
           inboundWebsocketMsgCount?: number;
         };
@@ -80,6 +84,9 @@ query DailyQuota($accountTag: String!, $start: Time!, $end: Time!) {
         limit: 10000
         filter: { datetime_geq: $start, datetime_lt: $end }
       ) {
+        dimensions {
+          type
+        }
         sum {
           requests
         }
@@ -89,6 +96,7 @@ query DailyQuota($accountTag: String!, $start: Time!, $end: Time!) {
         filter: { datetime_geq: $start, datetime_lt: $end }
       ) {
         sum {
+          duration
           activeTime
           inboundWebsocketMsgCount
         }
@@ -200,21 +208,34 @@ async function fetchOfficialDailyQuota(env: Env, bypassCache: boolean): Promise<
   }
 
   let doDirectRequests = 0;
+  let doHibernationRawMsgs = 0;
   for (const row of account?.doInvocations ?? []) {
-    doDirectRequests += Number(row.sum?.requests ?? 0);
+    const reqs = Number(row.sum?.requests ?? 0);
+    if (row.dimensions?.type === "hibernation") {
+      doHibernationRawMsgs += reqs;
+    } else {
+      doDirectRequests += reqs;
+    }
   }
 
+  let durationGbsSum = 0;
+  let hasOfficialDuration = false;
   let activeTimeUs = 0;
   let inboundWsMsgs = 0;
   for (const row of account?.doPeriodic ?? []) {
+    if (typeof row.sum?.duration === "number") {
+      durationGbsSum += row.sum.duration;
+      hasOfficialDuration = true;
+    }
     activeTimeUs += Number(row.sum?.activeTime ?? 0);
     inboundWsMsgs += Number(row.sum?.inboundWebsocketMsgCount ?? 0);
   }
 
-  // Incoming WebSocket messages count at 20:1 toward Durable Objects request quota.
-  const doRequests = doDirectRequests + Math.ceil(inboundWsMsgs / 20);
-  // Active duration in microseconds at 128 MB (0.125 GB) per Durable Object isolate.
-  const doDurationGbSeconds = Math.round((activeTimeUs / 1_000_000) * 0.125 * 100) / 100;
+  // Incoming WebSocket messages (both Hibernation and standard) count at 20:1 toward DO request quota.
+  const doRequests = doDirectRequests + Math.ceil((doHibernationRawMsgs + inboundWsMsgs) / 20);
+  // Prefer Cloudflare's official weighted duration (GB-s); fall back to activeTime (us) * 0.128 GB.
+  const rawGbs = hasOfficialDuration ? durationGbsSum : (activeTimeUs / 1_000_000) * 0.128;
+  const doDurationGbSeconds = Math.round(rawGbs * 100) / 100;
 
   const payload: QuotaResponsePayload = {
     ok: true,
