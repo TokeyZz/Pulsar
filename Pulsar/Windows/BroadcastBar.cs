@@ -150,8 +150,10 @@ internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
         var trailing = st.State switch
         {
             "Streaming" => L.T("LIVE", "直播中"),
+            "Hibernating" => L.T("Hibernating", "静音休眠"),
             "Connecting" => L.T("Connecting...", "连接中..."),
             "Reconnecting" => L.T("Reconnecting...", "重连中..."),
+            "Conflict" => L.T("Switching...", "切换中..."),
             "Error" => L.T("Error", "出错"),
             _ => L.T("Idle", "未启动"),
         };

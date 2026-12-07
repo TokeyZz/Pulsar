@@ -19,7 +19,7 @@ using Pulsar.Playback;
 
 namespace Pulsar.Windows;
 
-internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogManager, UiTheme theme)
+internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogManager, UiTheme theme) : IDisposable
 {
     private static string[] GetModeLabels() =>
     [
@@ -57,7 +57,10 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
     private BroadcastMode mode = plugin.Configuration.BroadcastMode;
 
     private readonly SeekDrag seek = new();
+    private readonly RelayQuotaClient quotaClient = new();
     private int lastScrolledIndex = -1;
+
+    public void Dispose() => quotaClient.Dispose();
     private int selectedLibraryIndex = -1;
     private QueueEntryId? selectedQueueId;
 
@@ -389,6 +392,8 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             cfg.Save();
             plugin.ApplyLiveProxy();
             ReloadLiveCapture();
+            if (cfg.LiveTransportMode == LiveTransportMode.Relay && !string.IsNullOrWhiteSpace(cfg.LiveRelayBaseUrl))
+                quotaClient.RefreshNow(cfg.LiveRelayBaseUrl, cfg.LiveRelayToken, cfg.BuildLiveProxyConfig());
         }
 
         UiUtil.SectionHeader(theme, L.T("LIVE STATUS", "实时状态"));
@@ -403,6 +408,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         var stateColor = st.State switch
         {
             "Streaming" => new Vector4(0.3f, 0.85f, 0.45f, 1f),
+            "Hibernating" => new Vector4(0.42f, 0.78f, 0.98f, 1f),
             "Connecting" or "Reconnecting" or "Conflict" => new Vector4(0.95f, 0.75f, 0.25f, 1f),
             "Error" => new Vector4(0.95f, 0.35f, 0.35f, 1f),
             _ => new Vector4(0.65f, 0.65f, 0.65f, 1f),
@@ -410,6 +416,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         var stateLabel = st.State switch
         {
             "Streaming" => L.T("Streaming", "正在推流"),
+            "Hibernating" => L.T("Hibernating (Silence · Saving quota)", "静音休眠中（已省流/省额度）"),
             "Connecting" => L.T("Connecting", "正在连接"),
             "Reconnecting" => L.T("Reconnecting", "重连中"),
             "Conflict" => L.T("Switching room...", "房间冲突，正在自动切换..."),
@@ -457,7 +464,119 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
                 ImGui.SetClipboardText(source.ActiveSubscribeUrl);
         }
 
+        if (cfg.LiveTransportMode == LiveTransportMode.Relay && !string.IsNullOrWhiteSpace(cfg.LiveRelayBaseUrl))
+            DrawCloudflareQuotaSection(cfg);
+
         DrawLiveLyricsSection(cfg, source);
+    }
+
+    private void DrawCloudflareQuotaSection(Configuration cfg)
+    {
+        quotaClient.MaybeAutoRefresh(cfg.LiveRelayBaseUrl, cfg.LiveRelayToken, cfg.BuildLiveProxyConfig());
+
+        UiUtil.SectionHeader(theme, L.T("CLOUDFLARE DAILY QUOTA", "Cloudflare 今日官方额度"));
+
+        var loading = quotaClient.IsLoading;
+        var snap = quotaClient.Current;
+
+        if (snap is null && loading)
+        {
+            ImGui.TextDisabled(L.T("Fetching official daily quota from relay...", "正在向中继查询 Cloudflare 官方今日额度..."));
+            return;
+        }
+
+        if (snap is null) return;
+
+        if (!snap.Ok)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(0.95f, 0.45f, 0.45f, 1f)))
+            {
+                ImGui.TextWrapped($"{L.T("Quota query failed", "额度查询失败")}: {snap.Error ?? "Unknown error"}");
+            }
+            if (ImGui.SmallButton($"{(loading ? L.T("Refreshing...", "刷新中...") : L.T("Retry", "重试"))}##quotaRetry") && !loading)
+                quotaClient.RefreshNow(cfg.LiveRelayBaseUrl, cfg.LiveRelayToken, cfg.BuildLiveProxyConfig());
+            return;
+        }
+
+        if (!snap.Configured)
+        {
+            var hint = snap.IsLegacyRelay
+                           ? L.T("Relay does not have /quota yet. Redeploy the latest Worker and set CF_ACCOUNT_ID + CF_API_TOKEN (see Free Relay Guide).",
+                                 "当前中继版本暂不支持额度查询，请更新中继源码并配置只读 CF_ACCOUNT_ID / CF_API_TOKEN（详见「白嫖服务器教程」）。")
+                           : L.T("Official quota display is not enabled on this relay (set read-only CF_ACCOUNT_ID & CF_API_TOKEN secrets on Worker; see Free Relay Guide).",
+                                 "中继尚未配置官方额度查询（在中继设置只读 CF_ACCOUNT_ID 与 CF_API_TOKEN 即可显示，详见「白嫖服务器教程」）。");
+            using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetColorU32(ImGuiCol.TextDisabled)))
+            {
+                ImGui.TextWrapped(hint);
+            }
+            if (ImGui.SmallButton($"{(loading ? L.T("Refreshing...", "刷新中...") : L.T("Refresh Quota", "刷新额度"))}##quotaRefreshUncfg") && !loading)
+                quotaClient.RefreshNow(cfg.LiveRelayBaseUrl, cfg.LiveRelayToken, cfg.BuildLiveProxyConfig());
+            return;
+        }
+
+        var barH = 16f * ImGuiHelpers.GlobalScale;
+
+        if (snap.DoDurationGbSeconds is { } dur)
+        {
+            var remGbs = Math.Max(0d, dur.Limit - dur.Used);
+            var remHours = remGbs / 450d; // 128 MB * 3600s = 450 GB-s per active broadcaster hour
+            var overlay = L.T(
+                $"DO Duration: {dur.Used:N1} / {dur.Limit:N0} GB-s ({dur.Percent:F1}%) · ~{remHours:F1}h left",
+                $"DO 时长: {dur.Used:N1} / {dur.Limit:N0} GB-s ({dur.Percent:F1}%) · 约剩 {remHours:F1} 小时");
+            DrawQuotaBar(dur.Ratio, barH, overlay);
+        }
+
+        if (snap.DoRequests is { } doReq)
+        {
+            var overlay = L.T(
+                $"DO Requests: {doReq.Used:N0} / {doReq.Limit:N0} ({doReq.Percent:F1}%)",
+                $"DO 请求: {doReq.Used:N0} / {doReq.Limit:N0} ({doReq.Percent:F1}%)");
+            DrawQuotaBar(doReq.Ratio, barH, overlay);
+        }
+
+        var parts = new List<string>(2);
+        if (snap.WorkersRequests is { } wReq)
+        {
+            parts.Add(L.T(
+                $"Workers: {wReq.Used:N0} / {wReq.Limit:N0} ({wReq.Percent:F1}%)",
+                $"Worker 请求: {wReq.Used:N0} / {wReq.Limit:N0} ({wReq.Percent:F1}%)"));
+        }
+
+        if (snap.ResetsAtUtc is { } resetUtc)
+        {
+            var rem = resetUtc - DateTimeOffset.UtcNow;
+            if (rem < TimeSpan.Zero) rem = TimeSpan.Zero;
+            parts.Add(L.T(
+                $"Resets in {(int)rem.TotalHours}h {rem.Minutes}m (00:00 UTC)",
+                $"距重置 {(int)rem.TotalHours}小时{rem.Minutes}分（每天 08:00）"));
+        }
+
+        if (parts.Count > 0)
+            ImGui.TextDisabled(string.Join("  |  ", parts));
+
+        var refreshLabel = loading ? L.T("Refreshing...", "刷新中...") : L.T("Refresh Quota", "刷新额度");
+        if (ImGui.SmallButton($"{refreshLabel}##quotaRefresh") && !loading)
+            quotaClient.RefreshNow(cfg.LiveRelayBaseUrl, cfg.LiveRelayToken, cfg.BuildLiveProxyConfig());
+
+        if (snap.FetchedAtUtc is { } fetched)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled(L.T(
+                $"Updated {fetched.ToLocalTime():HH:mm:ss} (CF stats may lag 1-3 min)",
+                $"更新于 {fetched.ToLocalTime():HH:mm:ss}（CF 官方统计约有 1~3 分钟延迟）"));
+        }
+    }
+
+    private static void DrawQuotaBar(double ratio, float height, string overlay)
+    {
+        var fillColor = ratio switch
+        {
+            >= 0.90d => new Vector4(0.86f, 0.28f, 0.28f, 1f),
+            >= 0.70d => new Vector4(0.88f, 0.65f, 0.20f, 1f),
+            _ => new Vector4(0.24f, 0.68f, 0.42f, 1f),
+        };
+        using var col = ImRaii.PushColor(ImGuiCol.PlotHistogram, fillColor);
+        ImGui.ProgressBar((float)ratio, new Vector2(-1f, height), overlay);
     }
 
     private void DrawLiveLyricsSection(Configuration cfg, Broadcast.LiveCapture.LiveCaptureSource source)

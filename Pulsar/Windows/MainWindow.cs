@@ -119,6 +119,7 @@ public class MainWindow : Window, IDisposable
     public void Dispose()
     {
         fileDialogManager.Reset();
+        broadcastTab.Dispose();
         configTab.Dispose();
         Theme.Dispose();
     }

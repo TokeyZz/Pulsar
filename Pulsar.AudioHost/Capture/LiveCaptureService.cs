@@ -34,6 +34,7 @@ internal sealed class LiveCaptureService : IAsyncDisposable
     private volatile string? captureError;
     private volatile LiveProxyConfig liveProxy = new();
     private volatile byte[]? lastMetadataPacket;
+    private volatile bool silenceHibernating;
     private long lastAudibleUtcTicks;
 
     private volatile LiveCaptureStatus status = new(false, "Idle", null, 0, null, 128, 0, 0, 0f);
@@ -131,7 +132,11 @@ internal sealed class LiveCaptureService : IAsyncDisposable
             const float targetRms = 0.16f;        // ~ -16 dBFS (matches ReplayGain -18 LUFS)
             const float noiseGateRms = 0.0008f;   // ignore digital silence / 1-LSB dither
             const float maxGain = 24.0f;          // up to +27.6 dB boost for very quiet app volume
+            const int silenceHangoverFrames = 150; // 3.0s continuous silence -> pause upload & let CF DO hibernate
             var agcGain = 1.0f;
+            var silentFrames = 0;
+            var idleMetricCounter = 0;
+            silenceHibernating = false;
 
             void OnPcm(ReadOnlySpan<short> samples)
             {
@@ -159,6 +164,16 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                     var rms = MathF.Sqrt((float)(sumSq / FrameShorts));
                     if (rms > noiseGateRms)
                     {
+                        silentFrames = 0;
+                        idleMetricCounter = 0;
+                        if (silenceHibernating)
+                        {
+                            silenceHibernating = false;
+                            batch.Clear();
+                            if (status.State == "Hibernating")
+                                status = status with { State = "Streaming" };
+                        }
+
                         Interlocked.Exchange(ref lastAudibleUtcTicks, DateTimeOffset.UtcNow.Ticks);
                         var desiredGain = Math.Clamp(targetRms / rms, 1.0f, maxGain);
                         // Also cap gain so peaks don't smash the limiter unnecessarily.
@@ -169,6 +184,31 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                         // Fast attack when volume spikes; smooth release when boosting quiet playback.
                         var alpha = desiredGain < agcGain ? 0.35f : 0.04f;
                         agcGain += (desiredGain - agcGain) * alpha;
+                    }
+                    else
+                    {
+                        silentFrames++;
+                        if (silentFrames >= silenceHangoverFrames)
+                        {
+                            if (!silenceHibernating)
+                            {
+                                silenceHibernating = true;
+                                batch.Clear();
+                                peakHold = 0f;
+                                if (status.State == "Streaming")
+                                    status = status with { State = "Hibernating", PeakLevel = 0f };
+                                else
+                                    UpdateMetrics(0f, agcGain);
+                            }
+                            else if (++idleMetricCounter >= framesPerBatch)
+                            {
+                                idleMetricCounter = 0;
+                                UpdateMetrics(0f, agcGain);
+                            }
+
+                            pcmCount = 0;
+                            continue;
+                        }
                     }
 
                     // Apply AGC + soft limiter (tanh) before Opus encoding.
@@ -289,7 +329,7 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                 sent++;
                 status = status with
                 {
-                    State = "Streaming",
+                    State = silenceHibernating ? "Hibernating" : "Streaming",
                     Error = null,
                     PacketsSent = sent,
                     DirectSubscribers = server.SubscriberCount,
@@ -337,7 +377,7 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                 backoffMs = 1000;
                 status = captureError is { } capErr
                              ? status with { State = "Error", Error = capErr }
-                             : status with { State = "Streaming", Error = null };
+                             : status with { State = silenceHibernating ? "Hibernating" : "Streaming", Error = null };
 
                 // Drain stale packets buffered while disconnected.
                 while (reader.TryRead(out _)) { }
@@ -478,6 +518,7 @@ internal sealed class LiveCaptureService : IAsyncDisposable
             lyricTracker = null;
         }
         lastMetadataPacket = null;
+        silenceHibernating = false;
 
         if (publishTask is not null)
         {

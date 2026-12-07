@@ -28,6 +28,19 @@ npx.cmd wrangler deploy
 npx.cmd wrangler secret put RELAY_TOKEN
 ```
 
-设置后，只有填写了相同 Token 的播主才能推流；**听众拉流无需 Token**。
+设置后，只有填写了相同 Token 的播主才能推流（以及查询 `/quota`）；**听众拉流无需 Token**。
+
+## 可选：开启插件内 Cloudflare 官方今日额度显示（`GET /quota`）
+
+1. 在 [Cloudflare 控制台](https://dash.cloudflare.com/) 获取 32 位 **Account ID**（地址栏 `dash.cloudflare.com/<AccountID>/...`）；
+2. 在 **My Profile → API Tokens → Create Custom Token** 创建一个**仅勾选 `Account → Account Analytics → Read`** 的最小权限只读令牌；
+3. 执行以下命令写入中继 Secret（Token 仅留在服务端，不会暴露给客户端）：
+
+```powershell
+npx.cmd wrangler secret put CF_ACCOUNT_ID
+npx.cmd wrangler secret put CF_API_TOKEN
+```
+
+配置后访问 `https://<你的子域名>.workers.dev/quota`（如设了 `RELAY_TOKEN` 则加 `?token=你的密码`）返回 `"configured": true` 即生效，插件「播歌」页会自动显示今日官方真实用量与剩余小时。
 
 > 完整图文教程与单文件复制源码详见仓库根目录 [README.md](../README.md)。

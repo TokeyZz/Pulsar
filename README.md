@@ -12,8 +12,8 @@
 
 ## 对比原版 Pulsar 新增功能
 
-1. **实时进程内录（Live Capture）**：无需下载本地音频文件，自动捕获 **QQ 音乐 / 网易云音乐 / Apple Music / 波点音乐** 或任意指定 Windows 软件的声音（使用 WASAPI Process Loopback，不会混入游戏音效或语音聊天），支持多播放器防抢麦粘性锁定与暂停自动无缝切换。
-2. **低延迟 Opus 实时流**：支持 **Cloudflare Workers 免费中继** 与 **本机直连** 两种传输方式，48 kHz 立体声 Opus 编码（96~192 kbps）。
+1. **实时进程内录（Live Capture）**：无需下载本地音频文件，自动捕获 **QQ 音乐 / 网易云音乐 / Apple Music / 波点音乐** 或任意指定 Windows 软件的声音（使用 WASAPI Process Loopback，不会混入游戏音效或语音聊天），支持多播放器防抢麦粘性锁定、暂停自动无缝切换，以及**静音 3 秒自动休眠省流**（零上传流量、自动触发 Cloudflare Durable Object 休眠省额度）。
+2. **低延迟 Opus 实时流与全自动房间**：支持 **Cloudflare Workers 免费中继** 与 **本机直连** 两种传输方式，48 kHz 立体声 Opus 编码（96~192 kbps）；房间号由本地角色哈希 + 随机盐全自动生成并支持 409 冲突避让，**支持在插件内直接查看 Cloudflare 官方今日真实额度**。
 3. **实时流网络代理**：在插件 **「设置」** 页统一配置，**播主推流与听众收听双端生效**，支持跟随系统代理、自定义 HTTP / SOCKS5 代理（兼容 Clash / v2rayN / sing-box 等）及直连模式，并内置一键连通性测试。
 4. **自动增益补偿（AGC）与歌名同步**：即使播主把音乐软件音量调得很低，听众端也能自动均衡到舒适响度；并通过独立进程读取 Windows SMTC 实时同步歌名与歌手。
 5. **全界面简体中文与防残留强化**：支持自动 / 简体中文 / English 热切换；游戏闪退或异常强退时，后台音频进程 `Pulsar.AudioHost.exe` 具备看门狗 + 3 秒强退兜底，不占后台资源。
@@ -161,8 +161,12 @@ import { DurableObject } from "cloudflare:workers";
 
 export interface Env {
   ROOMS: DurableObjectNamespace<AudioRoom>;
-  /** Optional shared secret set via `wrangler secret put RELAY_TOKEN` to restrict who can publish. */
+  /** Optional shared secret set via `wrangler secret put RELAY_TOKEN` to restrict who can publish or query quota. */
   RELAY_TOKEN?: string;
+  /** Optional Cloudflare Account ID set via `wrangler secret put CF_ACCOUNT_ID` for official daily quota reporting on GET /quota. */
+  CF_ACCOUNT_ID?: string;
+  /** Optional read-only Cloudflare API Token (Account Analytics: Read) set via `wrangler secret put CF_API_TOKEN` for GET /quota. */
+  CF_API_TOKEN?: string;
 }
 
 interface SocketAttachment {
@@ -170,15 +174,230 @@ interface SocketAttachment {
   key?: string;
 }
 
+interface QuotaMetric {
+  used: number;
+  limit: number;
+}
+
+interface QuotaResponsePayload {
+  ok: boolean;
+  configured: boolean;
+  plan?: "free";
+  periodStartUtc?: string;
+  resetsAtUtc?: string;
+  fetchedAtUtc?: string;
+  workersRequests?: QuotaMetric;
+  doRequests?: QuotaMetric;
+  doDurationGbSeconds?: QuotaMetric;
+  error?: string;
+}
+
+interface GraphQlQuotaData {
+  viewer?: {
+    accounts?: Array<{
+      workers?: Array<{ sum?: { requests?: number } }>;
+      doInvocations?: Array<{ sum?: { requests?: number } }>;
+      doPeriodic?: Array<{
+        sum?: {
+          activeTime?: number;
+          inboundWebsocketMsgCount?: number;
+        };
+      }>;
+    }>;
+  };
+}
+
+interface GraphQlResponse {
+  data?: GraphQlQuotaData;
+  errors?: Array<{ message?: string }>;
+}
+
 const MAX_ROOM_ID_LEN = 64;
 const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
+// Cloudflare Workers Free Plan daily limits (reset at 00:00 UTC)
+const FREE_WORKERS_REQUESTS_LIMIT = 100_000;
+const FREE_DO_REQUESTS_LIMIT = 100_000;
+const FREE_DO_DURATION_GBS_LIMIT = 13_000;
+const QUOTA_CACHE_TTL_MS = 60_000;
+
+let quotaCache: { expiresAt: number; payload: QuotaResponsePayload } | null = null;
+
+const QUOTA_QUERY_FULL = `
+query DailyQuota($accountTag: String!, $start: Time!, $end: Time!) {
+  viewer {
+    accounts(filter: { accountTag: $accountTag }) {
+      workers: workersInvocationsAdaptive(
+        limit: 10000
+        filter: { datetime_geq: $start, datetime_lt: $end }
+      ) {
+        sum {
+          requests
+        }
+      }
+      doInvocations: durableObjectsInvocationsAdaptiveGroups(
+        limit: 10000
+        filter: { datetime_geq: $start, datetime_lt: $end }
+      ) {
+        sum {
+          requests
+        }
+      }
+      doPeriodic: durableObjectsPeriodicGroups(
+        limit: 10000
+        filter: { datetime_geq: $start, datetime_lt: $end }
+      ) {
+        sum {
+          activeTime
+          inboundWebsocketMsgCount
+        }
+      }
+    }
+  }
+}`;
+
+const QUOTA_QUERY_FALLBACK = `
+query DailyQuotaFallback($accountTag: String!, $start: Time!, $end: Time!) {
+  viewer {
+    accounts(filter: { accountTag: $accountTag }) {
+      workers: workersInvocationsAdaptive(
+        limit: 10000
+        filter: { datetime_geq: $start, datetime_lt: $end }
+      ) {
+        sum {
+          requests
+        }
+      }
+      doInvocations: durableObjectsInvocationsAdaptiveGroups(
+        limit: 10000
+        filter: { datetime_geq: $start, datetime_lt: $end }
+      ) {
+        sum {
+          requests
+        }
+      }
+      doPeriodic: durableObjectsPeriodicGroups(
+        limit: 10000
+        filter: { datetime_geq: $start, datetime_lt: $end }
+      ) {
+        sum {
+          activeTime
+        }
+      }
+    }
+  }
+}`;
+
+async function runGraphQl(
+  apiToken: string,
+  query: string,
+  variables: Record<string, string>,
+): Promise<GraphQlResponse> {
+  const resp = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ query, variables }),
+  });
+
+  if (!resp.ok) {
+    const bodyText = await resp.text().catch(() => "");
+    throw new Error(`Cloudflare GraphQL HTTP ${resp.status}: ${bodyText.slice(0, 180)}`);
+  }
+
+  return (await resp.json()) as GraphQlResponse;
+}
+
+async function fetchOfficialDailyQuota(env: Env, bypassCache: boolean): Promise<QuotaResponsePayload> {
+  const accountId = env.CF_ACCOUNT_ID?.trim();
+  const apiToken = env.CF_API_TOKEN?.trim();
+  if (!accountId || !apiToken) {
+    return {
+      ok: true,
+      configured: false,
+      error: "CF_ACCOUNT_ID or CF_API_TOKEN not configured on relay",
+    };
+  }
+
+  const nowMs = Date.now();
+  if (!bypassCache && quotaCache && quotaCache.expiresAt > nowMs) {
+    return quotaCache.payload;
+  }
+
+  const now = new Date(nowMs);
+  const startOfUtcDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0));
+  const nextResetUtc = new Date(startOfUtcDay.getTime() + 86_400_000);
+  const vars = {
+    accountTag: accountId,
+    start: startOfUtcDay.toISOString(),
+    end: now.toISOString(),
+  };
+
+  let gql = await runGraphQl(apiToken, QUOTA_QUERY_FULL, vars);
+  if (gql.errors && gql.errors.length > 0 && !gql.data?.viewer?.accounts) {
+    const fallback = await runGraphQl(apiToken, QUOTA_QUERY_FALLBACK, vars);
+    if (fallback.data?.viewer?.accounts) {
+      gql = fallback;
+    }
+  }
+
+  if (gql.errors && gql.errors.length > 0 && !gql.data?.viewer?.accounts) {
+    const msg = gql.errors.map((e) => e.message ?? "GraphQL error").join("; ");
+    return {
+      ok: false,
+      configured: true,
+      error: msg,
+    };
+  }
+
+  const account = gql.data?.viewer?.accounts?.[0];
+  let workersRequests = 0;
+  for (const row of account?.workers ?? []) {
+    workersRequests += Number(row.sum?.requests ?? 0);
+  }
+
+  let doDirectRequests = 0;
+  for (const row of account?.doInvocations ?? []) {
+    doDirectRequests += Number(row.sum?.requests ?? 0);
+  }
+
+  let activeTimeUs = 0;
+  let inboundWsMsgs = 0;
+  for (const row of account?.doPeriodic ?? []) {
+    activeTimeUs += Number(row.sum?.activeTime ?? 0);
+    inboundWsMsgs += Number(row.sum?.inboundWebsocketMsgCount ?? 0);
+  }
+
+  // Incoming WebSocket messages count at 20:1 toward Durable Objects request quota.
+  const doRequests = doDirectRequests + Math.ceil(inboundWsMsgs / 20);
+  // Active duration in microseconds at 128 MB (0.125 GB) per Durable Object isolate.
+  const doDurationGbSeconds = Math.round((activeTimeUs / 1_000_000) * 0.125 * 100) / 100;
+
+  const payload: QuotaResponsePayload = {
+    ok: true,
+    configured: true,
+    plan: "free",
+    periodStartUtc: startOfUtcDay.toISOString(),
+    resetsAtUtc: nextResetUtc.toISOString(),
+    fetchedAtUtc: now.toISOString(),
+    workersRequests: { used: workersRequests, limit: FREE_WORKERS_REQUESTS_LIMIT },
+    doRequests: { used: doRequests, limit: FREE_DO_REQUESTS_LIMIT },
+    doDurationGbSeconds: { used: doDurationGbSeconds, limit: FREE_DO_DURATION_GBS_LIMIT },
+  };
+
+  quotaCache = { expiresAt: nowMs + QUOTA_CACHE_TTL_MS, payload };
+  return payload;
+}
+
 /**
  * Stateful WebSocket audio relay room backed by SQLite Durable Objects (Free-plan compatible).
- * Uses the WebSocket Hibernation API so idle rooms consume zero duration quota.
+ * Uses the WebSocket Hibernation API so idle or silence-hibernated rooms consume zero duration quota.
  *
  * Routes:
  *   GET /                         -> Health JSON
+ *   GET /quota                    -> Official Cloudflare daily Free-plan quota JSON (if CF_ACCOUNT_ID + CF_API_TOKEN set)
  *   WS  /pub/:roomId?key=...      -> Broadcaster uploads framed Opus batches
  *   WS  /sub/:roomId              -> Listeners receive broadcasted Opus batches
  */
@@ -309,11 +528,40 @@ export default {
         ok: true,
         service: "pulsar-live-relay",
         protocolVersion: 1,
+        quotaConfigured: Boolean(env.CF_ACCOUNT_ID?.trim() && env.CF_API_TOKEN?.trim()),
         usage: {
           publish: "wss://<host>/pub/<roomId>?key=<optionalRoomKey>",
           subscribe: "wss://<host>/sub/<roomId>",
+          quota: "https://<host>/quota",
         },
       });
+    }
+
+    if (segments.length === 1 && segments[0] === "quota") {
+      if (env.RELAY_TOKEN) {
+        const token = url.searchParams.get("token") ?? request.headers.get("X-Relay-Token") ?? "";
+        if (token !== env.RELAY_TOKEN) {
+          return Response.json(
+            { ok: false, configured: false, error: "Forbidden: invalid relay token" },
+            { status: 403 },
+          );
+        }
+      }
+
+      try {
+        const bypassCache = url.searchParams.get("refresh") === "1";
+        const payload = await fetchOfficialDailyQuota(env, bypassCache);
+        return Response.json(payload, {
+          status: payload.ok ? 200 : 502,
+          headers: { "Cache-Control": "no-store" },
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return Response.json(
+          { ok: false, configured: true, error: message },
+          { status: 502, headers: { "Cache-Control": "no-store" } },
+        );
+      }
     }
 
     if (segments.length >= 2 && (segments[0] === "pub" || segments[0] === "sub")) {
@@ -356,11 +604,24 @@ npx.cmd wrangler deploy
    ```powershell
    npx.cmd wrangler secret put RELAY_TOKEN
    ```
-   输入一个自定义密码即可。设置后，只有填写了相同密码的播主才能推流；**听众收听无需填密码**。
-4. 打开游戏内 `/pulsar` → **「播歌」** → 选择音源 **「实时内录（QQ 音乐 / 网易云 / 任意应用）」**：
+   输入一个自定义密码即可。设置后，只有填写了相同密码的播主才能推流（以及查询 `/quota` 额度）；**听众收听无需填密码**。
+4. **（可选）开启插件内「Cloudflare 今日官方额度」显示**：
+   配置后，插件 **「播歌」** 页会自动显示当天（每天北京时间 08:00 / UTC 00:00 重置）的 **DO 活跃时长（GB-s 与剩余小时）**、**DO 请求数** 与 **Worker 请求数**，所有使用该中继的播主均可直接查看，且 API Token 仅保存在你自己的中继服务端、绝不暴露给客户端：
+   1. 获取 **Account ID**：登录 [Cloudflare 控制台](https://dash.cloudflare.com/)，查看浏览器地址栏 `https://dash.cloudflare.com/<这里32位字母数字就是AccountID>/...`（或进入 **Workers & Pages** 右侧边栏复制 **Account ID**）；
+   2. 创建**最小权限只读 API Token**：点击右上角头像 → **My Profile（我的个人资料）** → **API Tokens（API 令牌）** → **Create Token（创建令牌）** → 选择最下方 **Create Custom Token（创建自定义令牌）**；
+      * Token name 随便填（如 `pulsar-quota-read`）；
+      * **Permissions（权限）** 只添加一条：`Account（账户）` → `Account Analytics（账户分析）` → `Read（读取）`；
+      * 点击 **Continue to summary** → **Create Token**，复制生成的令牌；
+   3. 在 `Pulsar.Relay.CfWorker`（或你的 `pulsar-relay`）目录执行以下两条命令写入 Secret：
+      ```powershell
+      npx.cmd wrangler secret put CF_ACCOUNT_ID
+      npx.cmd wrangler secret put CF_API_TOKEN
+      ```
+   4. 验证：浏览器访问 `https://<你的子域名>.workers.dev/quota`（若设置了 `RELAY_TOKEN`，则访问 `.../quota?token=你的密码`），看到 `"configured": true` 和 `doDurationGbSeconds` 即配置成功。
+5. 打开游戏内 `/pulsar` → **「播歌」** → 选择音源 **「实时内录（QQ 音乐 / 网易云 / Apple Music / 波点 / 任意进程）」**：
    * 在中继地址栏填入：`wss://pulsar-music.your-subdomain.workers.dev`
    * 若设置了 `RELAY_TOKEN`，在下一栏填入密码
-   * 点击 **「应用配置」** 并开启播歌，打开 QQ 音乐或网易云播放音乐即可！
+   * 点击 **「应用配置」** 并开启播歌，打开音乐软件播放即可！（音乐暂停超过 3 秒后插件会自动进入**静音休眠**，停止上传以节省代理流量和 Cloudflare 时长额度，恢复播放即刻秒醒。）
 
 ### 常见问题排查
 
