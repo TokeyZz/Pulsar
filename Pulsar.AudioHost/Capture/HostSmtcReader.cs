@@ -17,7 +17,8 @@ internal sealed record HostSmtcSnapshot(
     string? SourceApp = null,
     bool IsFromSmtc = true,
     string? ExternalTrackId = null,
-    long TrackInstanceId = 0);
+    long TrackInstanceId = 0,
+    string? LocalCoverPath = null);
 
 /// <summary>
 /// Reads currently playing track metadata directly inside the standalone Pulsar.AudioHost process.
@@ -35,6 +36,8 @@ internal sealed class HostSmtcReader : IAsyncDisposable
 
     private string? targetProcessHint;
     private volatile HostSmtcSnapshot? current;
+    private static string? lastThumbKey;
+    private static string? lastThumbPath;
 
     public HostSmtcSnapshot? Current => current;
 
@@ -218,6 +221,24 @@ internal sealed class HostSmtcReader : IAsyncDisposable
                 // Some players don't expose timeline properties.
             }
 
+            string? localCoverPath = null;
+            var thumbKey = $"{best.SourceAppUserModelId}||{artist}||{title}||{album}";
+            if (string.Equals(thumbKey, lastThumbKey, StringComparison.Ordinal))
+            {
+                localCoverPath = lastThumbPath;
+            }
+            else if (props?.Thumbnail is { } thumbRef)
+            {
+                localCoverPath = await SaveSmtcThumbnailAsync(thumbRef, thumbKey, ct);
+                lastThumbKey = thumbKey;
+                lastThumbPath = localCoverPath;
+            }
+            else
+            {
+                lastThumbKey = thumbKey;
+                lastThumbPath = null;
+            }
+
             return new HostSmtcSnapshot(
                 title,
                 artist,
@@ -227,7 +248,50 @@ internal sealed class HostSmtcReader : IAsyncDisposable
                 durMs,
                 updatedAt,
                 best.SourceAppUserModelId,
-                IsFromSmtc: true);
+                IsFromSmtc: true,
+                LocalCoverPath: localCoverPath);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static async Task<string?> SaveSmtcThumbnailAsync(
+        Windows.Storage.Streams.IRandomAccessStreamReference thumbRef, string key, CancellationToken ct)
+    {
+        try
+        {
+            using var stream = await thumbRef.OpenReadAsync().AsTask(ct);
+            if (stream.Size == 0 || stream.Size > 2_000_000) return null;
+            using var netStream = stream.AsStreamForRead();
+            using var ms = new MemoryStream((int)stream.Size);
+            await netStream.CopyToAsync(ms, ct);
+            var bytes = ms.ToArray();
+            if (bytes.Length < 32) return null;
+
+            var dir = Path.Combine(Path.GetTempPath(), "PulsarCoverCache");
+            Directory.CreateDirectory(dir);
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..16];
+            var path = Path.Combine(dir, $"smtc_{hash}.img");
+            if (!File.Exists(path))
+            {
+                await File.WriteAllBytesAsync(path, bytes, ct);
+                // Best-effort trim old cached thumbnails
+                try
+                {
+                    var files = Directory.GetFiles(dir, "smtc_*.img");
+                    if (files.Length > 24)
+                    {
+                        Array.Sort(files, (a, b) => File.GetLastWriteTimeUtc(a).CompareTo(File.GetLastWriteTimeUtc(b)));
+                        for (var i = 0; i < files.Length - 16; i++)
+                            File.Delete(files[i]);
+                    }
+                }
+                catch { /* ignore */ }
+            }
+
+            return path;
         }
         catch
         {

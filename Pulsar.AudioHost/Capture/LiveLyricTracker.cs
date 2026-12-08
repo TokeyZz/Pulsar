@@ -40,7 +40,8 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
         bool IsPlaying,
         bool HasSyncedLyrics,
         string? Source,
-        long LineStartMs);
+        long LineStartMs,
+        string? CoverUrl);
 
     public LiveLyricSnapshot? CurrentSnapshot => currentSnapshot;
 
@@ -121,7 +122,7 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
                         Source: "None", HasSyncedLyrics: false, HasTimeline: false, OffsetMs: offsetMs);
                     currentSnapshot = cleared;
                     shouldPublish = true;
-                    lastPublishedKey = new PublishKey(null, null, null, null, false, false, "None", 0);
+                    lastPublishedKey = new PublishKey(null, null, null, null, false, false, "None", 0, null);
                     lastPublishedPosMs = 0;
                     lastPublishedUtc = DateTimeOffset.MinValue;
                     lastPublishedPlaying = false;
@@ -240,7 +241,8 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
                 OffsetMs: offsetMs,
                 LineStartMs: lineStartMs,
                 LineEndMs: lineEndMs,
-                WordTimings: wordTimings);
+                WordTimings: wordTimings,
+                CoverUrl: currentLyrics?.CoverUrl);
 
             currentSnapshot = snap;
 
@@ -252,7 +254,8 @@ internal sealed class LiveLyricTracker : IAsyncDisposable
                 snap.IsPlaying,
                 snap.HasSyncedLyrics,
                 snap.Source,
-                snap.LineStartMs);
+                snap.LineStartMs,
+                snap.CoverUrl);
 
             var positionJumped = false;
             if (lastPublishedUtc != DateTimeOffset.MinValue)

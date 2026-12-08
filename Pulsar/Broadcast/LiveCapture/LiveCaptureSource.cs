@@ -29,7 +29,8 @@ public sealed record LiveCaptureSettings(
     LiveProxyConfig? Proxy = null,
     bool EnableLyrics = true,
     int LyricOffsetMs = 0,
-    string? RoomSalt = null);
+    string? RoomSalt = null,
+    bool EnableAutoGain = false);
 
 /// <summary>
 /// IMusicSource backed by out-of-process WASAPI Process Loopback capture + Opus WebSocket streaming
@@ -247,7 +248,8 @@ public sealed class LiveCaptureSource : IMusicSource
             FramesPerBatch: 5,
             Proxy: settings.Proxy,
             EnableLyrics: settings.EnableLyrics,
-            LyricOffsetMs: settings.LyricOffsetMs);
+            LyricOffsetMs: settings.LyricOffsetMs,
+            EnableAutoGain: settings.EnableAutoGain);
 
         try
         {

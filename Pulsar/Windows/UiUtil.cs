@@ -35,7 +35,7 @@ internal static class UiUtil
             var iconStr = icon.ToIconString();
             var iconW = ImGui.CalcTextSize(iconStr).X;
             var spacing = ImGui.GetStyle().ItemSpacing.X;
-            var avail = ImGui.GetContentRegionAvail().X;
+            var avail = UiWidgets.AvailX();
 
             var y0 = ImGui.GetCursorPosY();
             var nudge = 6;
@@ -105,19 +105,26 @@ internal static class UiUtil
         if (hovered && seekable) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
 
         var frac = max > 0f ? Math.Clamp(value / max, 0f, 1f) : 0f;
-        var rounding = 5f * scale;
+        var rounding = 7f * scale;
         var dl = ImGui.GetWindowDrawList();
-        dl.AddRectFilled(min, end, ImGui.GetColorU32(ImGuiCol.FrameBg), rounding);
+        dl.AddRectFilled(min, end, UiWidgets.Col(theme.CardBgAlt with { W = 0.85f }), rounding);
+        dl.AddRect(min, end, UiWidgets.Col(theme.CardBorder), rounding, ImDrawFlags.None, 1f);
+
         var fillEnd = new Vector2(min.X + (size.X * frac), end.Y);
         if (frac > 0f)
         {
             // Clip a full-size rounded rect, so the left corners stay round at any fill level.
             dl.PushClipRect(min, fillEnd, true);
-            dl.AddRectFilled(min, end, ImGui.GetColorU32(theme.Accent with { W = playing ? 0.45f : 0.25f }), rounding);
+            var fillAlpha = playing ? 0.28f : 0.16f;
+            dl.AddRectFilled(min, end, UiWidgets.Col(theme.Accent with { W = fillAlpha }), rounding);
+            // Crisp glowing progress hairline along the bottom edge
+            var lineH = 2f * scale;
+            dl.AddRectFilled(new Vector2(min.X, end.Y - lineH), end,
+                             UiWidgets.Col(playing ? theme.AccentBright : theme.Accent with { W = 0.65f }), rounding);
             dl.PopClipRect();
         }
 
-        var pad = 8f * scale;
+        var pad = 9f * scale;
         var textY = min.Y + ((size.Y - ImGui.GetTextLineHeight()) * 0.5f);
         var trailingW = 0f;
         if (!string.IsNullOrEmpty(trailing))
@@ -125,18 +132,17 @@ internal static class UiUtil
             var w = ImGui.CalcTextSize(trailing).X;
             trailingW = w + pad;
             var trailingPos = new Vector2(end.X - pad - w, textY);
-            dl.AddText(trailingPos, ImGui.GetColorU32(ImGuiCol.TextDisabled), trailing);
+            dl.AddText(trailingPos, UiWidgets.Col(theme.TextSecondary), trailing);
             if (fillEnd.X > trailingPos.X)
             {
-                // Dim text is unreadable over the fill; redraw the covered part at full brightness.
                 dl.PushClipRect(min, fillEnd, true);
-                dl.AddText(trailingPos, ImGui.GetColorU32(ImGuiCol.Text), trailing);
+                dl.AddText(trailingPos, UiWidgets.Col(theme.TextPrimary), trailing);
                 dl.PopClipRect();
             }
         }
 
         var shown = Ellipsize(text, size.X - (pad * 2f) - trailingW);
-        dl.AddText(new Vector2(min.X + pad, textY), ImGui.GetColorU32(ImGuiCol.Text), shown);
+        dl.AddText(new Vector2(min.X + pad, textY), UiWidgets.Col(theme.TextPrimary), shown);
         if (hovered && shown != text) ImGui.SetTooltip(text);
 
         return new ScrubResult(activated, deactivated);
@@ -145,7 +151,7 @@ internal static class UiUtil
     private static (Vector2 Origin, float BarW, float RowH) MeterLayout(string? trailing)
     {
         var spacing = ImGui.GetStyle().ItemSpacing.X;
-        var avail = ImGui.GetContentRegionAvail().X;
+        var avail = UiWidgets.AvailX();
         var trailingW = string.IsNullOrEmpty(trailing) ? 0f : ImGui.CalcTextSize(trailing).X + spacing;
         var barW = MathF.Max(1f, avail - trailingW);
         return (ImGui.GetCursorScreenPos(), barW, ImGui.GetTextLineHeight());
@@ -244,10 +250,26 @@ internal static class UiUtil
 
         const string ellipsis = "...";
         var ellipsisW = ImGui.CalcTextSize(ellipsis).X;
-        var end = text.Length;
-        while (end > 0 && ImGui.CalcTextSize(text[..end]).X + ellipsisW > maxWidth)
-            end--;
-        return end <= 0 ? ellipsis : text[..end] + ellipsis;
+        var limit = maxWidth - ellipsisW;
+        if (limit <= 0f) return ellipsis;
+
+        // Binary search the longest fitting prefix (O(log N) CalcTextSize calls instead of O(N))
+        var lo = 0;
+        var hi = text.Length;
+        while (lo < hi)
+        {
+            var mid = (lo + hi + 1) >> 1;
+            if (ImGui.CalcTextSize(text.AsSpan(0, mid)).X <= limit)
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+
+        // Avoid splitting a UTF-16 surrogate pair in half
+        if (lo > 0 && char.IsHighSurrogate(text[lo - 1]))
+            lo--;
+
+        return lo <= 0 ? ellipsis : string.Concat(text.AsSpan(0, lo), ellipsis);
     }
 
     // Centered header flanked by HRs (e.g. "---- SOURCE ----").
@@ -263,7 +285,7 @@ internal static class UiUtil
         }
 
         var origin = ImGui.GetCursorScreenPos();
-        var avail = ImGui.GetContentRegionAvail().X;
+        var avail = UiWidgets.AvailX();
         var midY = origin.Y + (size.Y * 0.5f);
         var centerX = origin.X + (avail * 0.5f);
         var half = (size.X * 0.5f) + (10f * scale);
@@ -295,30 +317,37 @@ internal static class UiUtil
         using var idScope = ImRaii.PushId(id);
         using var disabled = ImRaii.Disabled(!enabled);
 
-        var fp = ImGui.GetStyle().FramePadding;
-        using var pad = ImRaii.PushStyle(ImGuiStyleVar.FramePadding, new Vector2(fp.X + (3f * scale), fp.Y + (2f * scale)));
-
+        var rowY = ImGui.GetCursorPosY();
         var labelW = labelWidth ?? 96f * scale;
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted(Ellipsize(label, labelW - (6f * scale)));
+        var pctW = 38f * scale;
+        var muteW = ImGui.GetFrameHeight();
+        var sp = ImGui.GetStyle().ItemSpacing.X;
+        var avail = UiWidgets.AvailX();
+        var sliderW = MathF.Max(60f * scale, avail - labelW - pctW - muteW - (sp * 2f));
+
+        ImGui.SetCursorPosY(rowY + (2f * scale));
+        ImGui.TextColored(enabled ? theme.TextSecondary : theme.TextMuted, Ellipsize(label, labelW - (6f * scale)));
 
         ImGui.SameLine(labelW);
-
-        var muteWidth = ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.X;
-        var avail = ImGui.GetContentRegionAvail().X;
-        var sliderW = MathF.Max(60f * scale, avail - muteWidth);
-
-        ImGui.SetNextItemWidth(sliderW);
+        ImGui.SetCursorPosY(rowY);
         var pos = AmplitudeToSlider(value);
-        var changed = ImGui.SliderFloat("##v", ref pos, 0f, 1f, $"{pos * 100f:0}%%");
-        if (changed) value = SliderToAmplitude(pos);
+        var fillOverride = muted ? theme.TextMuted : (Vector4?)null;
+        var sl = UiWidgets.SlimSlider(theme, $"fader_{id}", ref pos, 0f, 1f, sliderW, enabled, fillOverride);
+        if (sl.Changed) value = SliderToAmplitude(pos);
         if (sliderTooltip is not null && ImGui.IsItemHovered()) ImGui.SetTooltip(sliderTooltip);
-        var committed = ImGui.IsItemDeactivatedAfterEdit();
 
-        ImGui.SameLine();
+        ImGui.SameLine(0f, sp * 0.75f);
+        ImGui.SetCursorPosY(rowY + (2f * scale));
+        var pctText = muted ? L.T("Mute", "静音") : $"{pos * 100f:0}%";
+        var pctTextW = ImGui.CalcTextSize(pctText).X;
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, pctW - pctTextW - (4f * scale)));
+        ImGui.TextColored(muted ? theme.Danger : theme.TextPrimary, pctText);
+
+        ImGui.SameLine(0f, sp * 0.75f);
+        ImGui.SetCursorPosY(rowY - (1f * scale));
         var muteToggled = IconButton("mute", muted ? FontAwesomeIcon.VolumeMute : FontAwesomeIcon.VolumeUp,
                                      muted ? L.T("Unmute", "取消静音") : L.T("Mute", "静音"));
 
-        return new FaderResult(changed, committed, muteToggled);
+        return new FaderResult(sl.Changed, sl.Deactivated, muteToggled);
     }
 }

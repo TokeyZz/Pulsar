@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.ImGuiFileDialog;
-using Dalamud.Interface.Utility.Raii;
+using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 
 namespace Pulsar.Windows;
@@ -29,21 +29,28 @@ public class MainWindow : Window, IDisposable
     private readonly ConfigTab configTab;
     private readonly DebugTab debugTab;
 
-    private MainTab? pendingTab; // will switch to this on next draw
-    private MainTab? currentTab; // tab drawn last frame
+    private int activeNavIndex; // 0=Listening, 1=Broadcast, 2=Config, 3=Debug
+    private UiTheme.StyleToken? activeStyle;
 
     internal UiTheme Theme { get; }
+
+    private MainTab? CurrentMainTab => activeNavIndex switch
+    {
+        0 => MainTab.Listening,
+        1 => MainTab.Broadcast,
+        _ => null,
+    };
 
     /// <summary>Closes the window if it's already showing this tab; otherwise opens it there.</summary>
     internal void Toggle(MainTab tab)
     {
-        if (IsOpen && currentTab == tab)
+        if (IsOpen && CurrentMainTab == tab)
         {
             IsOpen = false;
             return;
         }
 
-        pendingTab = tab;
+        activeNavIndex = tab == MainTab.Listening ? 0 : 1;
         IsOpen = true;
         BringToFront();
     }
@@ -51,17 +58,17 @@ public class MainWindow : Window, IDisposable
     public MainWindow(Plugin plugin) : base(GetWindowName(),
                                             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse)
     {
-        Size = new Vector2(500, 800);
+        Size = new Vector2(520, 720);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(450, 400),
+            MinimumSize = new Vector2(460, 440),
             MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
         };
 
         this.plugin = plugin;
         fileDialogManager = new FileDialogManager();
-        Theme = new UiTheme(Plugin.PluginInterface);
+        Theme = new UiTheme(Plugin.PluginInterface, plugin.Configuration.UiTheme);
 
         listeningTab = new ListeningTab(plugin, Theme);
         broadcastTab = new BroadcastTab(plugin, fileDialogManager, Theme);
@@ -126,45 +133,62 @@ public class MainWindow : Window, IDisposable
 
     public Task WaitFontsReadyAsync(CancellationToken ct) => Theme.WaitFontsReadyAsync(ct);
 
-    public override void Draw()
+    public override void PreDraw()
     {
-        using (var tabs = ImRaii.TabBar("##pulsar_tabs"))
-        {
-            if (tabs)
-            {
-                DrawTab($"{FontAwesomeIcon.Headphones.ToIconString()}{L.T("Listening", "收听")}##listening",
-                        listeningTab.Draw, MainTab.Listening);
-                DrawTab($"{FontAwesomeIcon.BroadcastTower.ToIconString()}{L.T("Broadcast", "播歌")}##broadcast",
-                        broadcastTab.Draw, MainTab.Broadcast);
-                DrawTab($"{FontAwesomeIcon.Cog.ToIconString()}{L.T("Config", "设置")}##config",
-                        configTab.Draw);
-                if (plugin.Configuration.DebugMode)
-                    DrawTab($"{FontAwesomeIcon.Wrench.ToIconString()}{L.T("Debug", "调试")}##debug",
-                            debugTab.Draw);
-            }
-        }
-
-        pendingTab = null;
-        fileDialogManager.Draw();
+        if (Theme.Preset != plugin.Configuration.UiTheme)
+            Theme.SetPreset(plugin.Configuration.UiTheme);
+        activeStyle = Theme.PushMainWindowStyle();
     }
 
-    private void DrawTab(string label, Action draw, MainTab? tab = null)
+    public override void PostDraw()
     {
-        var flags = tab is not null && tab == pendingTab ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
-        bool open;
-        using (Theme.IconTextFont.Push())
+        activeStyle?.Pop();
+        activeStyle = null;
+    }
+
+    public override void Draw()
+    {
+        var debug = plugin.Configuration.DebugMode;
+        if (!debug && activeNavIndex > 2) activeNavIndex = 0;
+
+        string[] navLabels = debug
+            ?
+            [
+                $"{FontAwesomeIcon.Headphones.ToIconString()} {L.T("Listen", "收听")}",
+                $"{FontAwesomeIcon.BroadcastTower.ToIconString()} {L.T("Broadcast", "播歌")}",
+                $"{FontAwesomeIcon.SlidersH.ToIconString()} {L.T("Settings", "设置")}",
+                $"{FontAwesomeIcon.Wrench.ToIconString()} {L.T("Debug", "调试")}",
+            ]
+            :
+            [
+                $"{FontAwesomeIcon.Headphones.ToIconString()} {L.T("Listening", "收听")}",
+                $"{FontAwesomeIcon.BroadcastTower.ToIconString()} {L.T("Broadcast", "播歌")}",
+                $"{FontAwesomeIcon.SlidersH.ToIconString()} {L.T("Settings", "设置")}",
+            ];
+
+        var picked = UiWidgets.SegmentedControl(
+            Theme, "main_nav", navLabels, activeNavIndex,
+            useIconFont: true, height: 34f * ImGuiHelpers.GlobalScale);
+        if (picked >= 0) activeNavIndex = picked;
+
+        ImGuiHelpers.ScaledDummy(6f);
+
+        switch (activeNavIndex)
         {
-            open = ImGui.BeginTabItem(label, flags);
+            case 0:
+                listeningTab.Draw();
+                break;
+            case 1:
+                broadcastTab.Draw();
+                break;
+            case 2:
+                configTab.Draw();
+                break;
+            case 3 when debug:
+                debugTab.Draw();
+                break;
         }
 
-        if (!open) return;
-        currentTab = tab;
-        try
-        {
-            draw();
-        } finally
-        {
-            ImGui.EndTabItem();
-        }
+        fileDialogManager.Draw();
     }
 }

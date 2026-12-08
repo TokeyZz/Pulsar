@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.WebSockets;
 using System.Threading.Channels;
@@ -76,6 +77,7 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                            SmtcAlbum = smtc.Album,
                            SmtcIsPlaying = smtc.IsPlaying,
                            CurrentLyric = lyric,
+                           SmtcCoverPath = smtc.LocalCoverPath,
                        };
         }
     }
@@ -90,8 +92,9 @@ internal sealed class LiveCaptureService : IAsyncDisposable
             if (config.Proxy is not null)
                 liveProxy = config.Proxy;
 
-            var bitrateKbps = Math.Clamp(config.BitrateKbps, 32, 320);
+            var bitrateKbps = Math.Clamp(config.BitrateKbps, 32, 510);
             var framesPerBatch = Math.Clamp(config.FramesPerBatch, 1, 20);
+            var enableAutoGain = config.EnableAutoGain;
 
             var pid = config.TargetProcessId;
             if (pid <= 0 && !string.IsNullOrWhiteSpace(config.TargetProcessName))
@@ -118,27 +121,43 @@ internal sealed class LiveCaptureService : IAsyncDisposable
 
             var encoder = OpusCodecFactory.CreateEncoder(SampleRate, Channels, OpusApplication.OPUS_APPLICATION_AUDIO);
             encoder.Bitrate = bitrateKbps * 1000;
-            encoder.Complexity = 6;
+            encoder.Complexity = 10;                                   // Max psychoacoustic precision
+            encoder.SignalType = OpusSignal.OPUS_SIGNAL_MUSIC;         // Lock pure CELT music mode
+            encoder.Bandwidth = OpusBandwidth.OPUS_BANDWIDTH_FULLBAND; // Full 20 Hz - 20 kHz
+            encoder.UseVBR = true;                                     // True unconstrained VBR
+            encoder.UseConstrainedVBR = false;
 
-            var pcmAccum = new short[FrameShorts];
+            var pcmAccum = new float[FrameShorts];
             var pcmCount = 0;
-            var opusOut = new byte[4000];
-            var batch = new List<byte[]>(framesPerBatch);
+            const int maxOpusFrameBytes = 4000;
+            var batchScratch = new byte[LiveStreamProtocol.HeaderSize + (framesPerBatch * (2 + maxOpusFrameBytes))];
+            var batchFrameCount = 0;
+            var batchWritePos = LiveStreamProtocol.HeaderSize;
             uint seq = 0;
             var peakHold = 0f;
 
-            // Gentle Auto Gain Control (AGC) + soft limiter so listeners hear consistent normal loudness
-            // even when the DJ keeps QQ Music / NetEase in-app volume turned down low (e.g. 5-20%).
+            // Optional gentle Auto Gain Control (AGC) + transparent C1-continuous soft-knee limiter.
+            // When enableAutoGain is false (Pure Pass-Through), agcGain stays 1.0f to preserve full studio dynamics.
             const float targetRms = 0.16f;        // ~ -16 dBFS (matches ReplayGain -18 LUFS)
-            const float noiseGateRms = 0.0008f;   // ignore digital silence / 1-LSB dither
-            const float maxGain = 24.0f;          // up to +27.6 dB boost for very quiet app volume
-            const int silenceHangoverFrames = 150; // 3.0s continuous silence -> pause upload & let CF DO hibernate
+            const float noiseGateRms = 0.0008f;   // ignore digital silence / low-level dither
+            const float maxGain = 24.0f;          // up to +27.6 dB boost when player volume is very low
+            const int silenceHangoverFrames = 1500; // 30.0s continuous silence -> pause upload & let CF DO hibernate
             var agcGain = 1.0f;
             var silentFrames = 0;
             var idleMetricCounter = 0;
             silenceHibernating = false;
 
-            void OnPcm(ReadOnlySpan<short> samples)
+            static float SoftLimitC1(float x)
+            {
+                const float knee = 0.92f;
+                const float headroom = 0.075f; // asymptotes cleanly at 0.995 with exact C1 slope=1 at knee
+                var abs = MathF.Abs(x);
+                if (abs <= knee) return x;
+                var limited = knee + (headroom * MathF.Tanh((abs - knee) / headroom));
+                return MathF.CopySign(limited, x);
+            }
+
+            void OnPcm(ReadOnlySpan<float> samples)
             {
                 var offset = 0;
                 while (offset < samples.Length)
@@ -150,12 +169,12 @@ internal sealed class LiveCaptureService : IAsyncDisposable
 
                     if (pcmCount < FrameShorts) continue;
 
-                    // Compute input RMS & peak for AGC (20ms frame).
+                    // Compute input RMS & peak (20ms float frame).
                     double sumSq = 0;
                     float rawPeak = 0f;
                     for (var i = 0; i < FrameShorts; i++)
                     {
-                        var norm = pcmAccum[i] / 32768f;
+                        var norm = pcmAccum[i];
                         var abs = MathF.Abs(norm);
                         if (abs > rawPeak) rawPeak = abs;
                         sumSq += norm * norm;
@@ -169,21 +188,28 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                         if (silenceHibernating)
                         {
                             silenceHibernating = false;
-                            batch.Clear();
+                            batchFrameCount = 0;
+                            batchWritePos = LiveStreamProtocol.HeaderSize;
                             if (status.State == "Hibernating")
                                 status = status with { State = "Streaming" };
                         }
 
                         Interlocked.Exchange(ref lastAudibleUtcTicks, DateTimeOffset.UtcNow.Ticks);
-                        var desiredGain = Math.Clamp(targetRms / rms, 1.0f, maxGain);
-                        // Also cap gain so peaks don't smash the limiter unnecessarily.
-                        if (rawPeak > 0.0001f)
-                            desiredGain = Math.Min(desiredGain, 0.85f / rawPeak);
-                        desiredGain = Math.Clamp(desiredGain, 1.0f, maxGain);
+                        if (enableAutoGain)
+                        {
+                            var desiredGain = Math.Clamp(targetRms / rms, 1.0f, maxGain);
+                            if (rawPeak > 0.0001f)
+                                desiredGain = Math.Min(desiredGain, 0.90f / rawPeak);
+                            desiredGain = Math.Clamp(desiredGain, 1.0f, maxGain);
 
-                        // Fast attack when volume spikes; smooth release when boosting quiet playback.
-                        var alpha = desiredGain < agcGain ? 0.35f : 0.04f;
-                        agcGain += (desiredGain - agcGain) * alpha;
+                            // Smooth, non-pumping gain envelope
+                            var alpha = desiredGain < agcGain ? 0.16f : 0.015f;
+                            agcGain += (desiredGain - agcGain) * alpha;
+                        }
+                        else
+                        {
+                            agcGain = 1.0f;
+                        }
                     }
                     else
                     {
@@ -193,7 +219,8 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                             if (!silenceHibernating)
                             {
                                 silenceHibernating = true;
-                                batch.Clear();
+                                batchFrameCount = 0;
+                                batchWritePos = LiveStreamProtocol.HeaderSize;
                                 peakHold = 0f;
                                 if (status.State == "Streaming")
                                     status = status with { State = "Hibernating", PeakLevel = 0f };
@@ -203,7 +230,10 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                             else if (++idleMetricCounter >= framesPerBatch)
                             {
                                 idleMetricCounter = 0;
-                                UpdateMetrics(0f, agcGain);
+                                var subs = directServer?.SubscriberCount ?? 0;
+                                var curSt = status;
+                                if (curSt.PeakLevel != 0f || curSt.DirectSubscribers != subs)
+                                    UpdateMetrics(0f, agcGain);
                             }
 
                             pcmCount = 0;
@@ -211,35 +241,42 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                         }
                     }
 
-                    // Apply AGC + soft limiter (tanh) before Opus encoding.
+                    // Apply optional gain + transparent C1 soft-knee limiter in pure 32-bit float before Opus encoding.
                     float outPeak = 0f;
                     for (var i = 0; i < FrameShorts; i++)
                     {
-                        var scaled = (pcmAccum[i] / 32768f) * agcGain;
-                        if (MathF.Abs(scaled) > 0.85f)
-                            scaled = MathF.Tanh(scaled);
+                        var scaled = SoftLimitC1(pcmAccum[i] * agcGain);
                         var abs = MathF.Abs(scaled);
                         if (abs > outPeak) outPeak = abs;
-                        pcmAccum[i] = (short)Math.Clamp(scaled * 32767f, short.MinValue, short.MaxValue);
+                        pcmAccum[i] = scaled;
                     }
 
                     peakHold = Math.Max(outPeak, peakHold * 0.85f);
 
                     var encodedLen = encoder.Encode(pcmAccum.AsSpan(0, FrameShorts), FrameSamplesPerChannel,
-                                                    opusOut.AsSpan(), opusOut.Length);
+                                                    batchScratch.AsSpan(batchWritePos + 2, maxOpusFrameBytes), maxOpusFrameBytes);
                     if (encodedLen > 0)
                     {
-                        var frameCopy = new byte[encodedLen];
-                        Buffer.BlockCopy(opusOut, 0, frameCopy, 0, encodedLen);
-                        batch.Add(frameCopy);
+                        BinaryPrimitives.WriteUInt16LittleEndian(batchScratch.AsSpan(batchWritePos, 2), (ushort)encodedLen);
+                        batchWritePos += 2 + encodedLen;
+                        batchFrameCount++;
                     }
 
                     pcmCount = 0;
 
-                    if (batch.Count >= framesPerBatch)
+                    if (batchFrameCount >= framesPerBatch)
                     {
-                        var packet = LiveStreamProtocol.EncodeAudioBatch(++seq, SampleRate, Channels, batch);
-                        batch.Clear();
+                        batchScratch[0] = LiveStreamProtocol.PacketTypeAudioBatch;
+                        batchScratch[1] = 0;
+                        BinaryPrimitives.WriteUInt32LittleEndian(batchScratch.AsSpan(2, 4), ++seq);
+                        BinaryPrimitives.WriteUInt16LittleEndian(batchScratch.AsSpan(6, 2), (ushort)(SampleRate / 100));
+                        batchScratch[8] = Channels;
+                        batchScratch[9] = (byte)batchFrameCount;
+
+                        var packet = new byte[batchWritePos];
+                        Buffer.BlockCopy(batchScratch, 0, packet, 0, batchWritePos);
+                        batchFrameCount = 0;
+                        batchWritePos = LiveStreamProtocol.HeaderSize;
                         outboundQueue.Writer.TryWrite(packet);
                         UpdateMetrics(peakHold, agcGain);
                     }
@@ -494,11 +531,7 @@ internal sealed class LiveCaptureService : IAsyncDisposable
         return false;
     }
 
-    private static string SanitizeUrlForLog(string url)
-    {
-        var idx = url.IndexOf('?');
-        return idx >= 0 ? url[..idx] + "?..." : url;
-    }
+    private static string SanitizeUrlForLog(string url) => LiveStreamProtocol.SanitizeUrlForLog(url);
 
     private async Task StopLockedAsync()
     {

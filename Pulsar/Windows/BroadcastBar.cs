@@ -4,7 +4,6 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Utility;
-using Dalamud.Interface.Utility.Raii;
 using NAudio.Wave;
 using Pulsar.Broadcast;
 using Pulsar.Broadcast.Beefweb;
@@ -14,13 +13,8 @@ using Pulsar.Broadcast.Local;
 namespace Pulsar.Windows;
 
 internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
-    : ControlBar("Pulsar Broadcast###pulsar-broadcast-bar", plugin, MainTab.Broadcast)
+    : ControlBar("Pulsar Broadcast###pulsar-broadcast-bar", plugin, theme, MainTab.Broadcast)
 {
-    private static readonly Vector4 LiveColor = new(0.78f, 0.22f, 0.22f, 1f);
-    private static readonly Vector4 PendingColor = new(0.75f, 0.55f, 0.15f, 1f);
-
-    private readonly SeekDrag seek = new();
-
     private BroadcastMode Mode => Plugin.Configuration.BroadcastMode;
 
     public override bool DrawConditions()
@@ -36,202 +30,238 @@ internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
         };
     }
 
-    protected override void DrawBar()
+    protected override ControlBarModel BuildModel()
     {
-        if (Plugin.Broadcast is not { } broadcast) return;
+        if (Plugin.Broadcast is not { } broadcast)
+            return new ControlBarModel(L.T("Broadcast idle", "播歌未就绪"), null, null, 0f, false, false, 0f, Theme.Neutral, default);
+
+        var onAir = broadcast.OnAir;
+        var status = broadcast.BroadcastStatus;
 
         if (Mode == BroadcastMode.LiveCapture)
         {
-            DrawOnAir(broadcast);
-            ImGui.SameLine();
-            DrawLiveCaptureTrack(broadcast.ActiveLiveCapture);
+            var src = broadcast.ActiveLiveCapture;
+            if (src is null)
+                return new ControlBarModel(L.T("Live Capture idle", "实时内录待机"), L.T("Click to start broadcasting", "点击右侧开播"),
+                                           null, 0f, false, onAir, 0f, Theme.Neutral, default);
+
+            var st = src.HostStatus;
+            var smtc = src.CurrentSmtcTrack;
+            var lyric = st.CurrentLyric;
+            var title = !string.IsNullOrWhiteSpace(smtc?.DisplayName)
+                            ? smtc.DisplayName
+                            : !string.IsNullOrEmpty(st.CapturedProcessName)
+                                ? st.CapturedProcessName
+                                : L.T("Live Capture", "实时内录");
+
+            var stateTag = st.State switch
+            {
+                "Streaming" => L.T("LIVE", "直播中"),
+                "Hibernating" => L.T("Sleep", "静音休眠"),
+                "Connecting" => L.T("Connecting", "连接中"),
+                "Reconnecting" => L.T("Reconnecting", "重连中"),
+                "Conflict" => L.T("Switching", "切房中"),
+                "Error" => L.T("Error", "出错"),
+                _ => L.T("Idle", "未启动"),
+            };
+
+            var stateCol = !onAir ? Theme.Neutral
+                : st.State == "Hibernating" ? Theme.Info
+                : st.State == "Streaming" ? Theme.Accent
+                : st.State == "Error" ? Theme.Danger
+                : Theme.Warning;
+
+            var level = st.Active && st.PeakLevel > 0.0002f ? Math.Clamp(MathF.Pow(st.PeakLevel, 0.45f), 0f, 1f) : 0f;
+            var playing = st.State == "Streaming" && (level > 0.01f || smtc is { IsPlaying: true });
+
+            var progress = level;
+            var trailing = stateTag;
+            if (st.Active && lyric is { DurationMs: > 0 })
+            {
+                var curMs = Math.Clamp(
+                    lyric.PositionMs + (lyric.IsPlaying ? Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - lyric.TimestampUnixMs) : 0),
+                    0, lyric.DurationMs);
+                progress = (float)(curMs / (double)lyric.DurationMs);
+                var timeStr = $"{UiUtil.FormatTime(TimeSpan.FromMilliseconds(curMs))} / {UiUtil.FormatTime(TimeSpan.FromMilliseconds(lyric.DurationMs))}";
+                trailing = st.State == "Hibernating" ? $"{timeStr} · {stateTag}" : timeStr;
+                playing = st.State == "Streaming" && lyric.IsPlaying;
+            }
+
+            var hasLyricLine = !string.IsNullOrWhiteSpace(lyric?.Line);
+            var subtitle = hasLyricLine
+                               ? lyric!.Line!.Trim()
+                               : !string.IsNullOrEmpty(st.CapturedProcessName)
+                                   ? $"{st.CapturedProcessName} · Opus {st.BitrateKbps}k"
+                                   : stateTag;
+            var lyricProgress = hasLyricLine ? OverheadLyricsOverlay.ComputeLineProgressNormalized(lyric) : -1f;
+
+            var cover = Theme.Covers.GetOrFetch(st.SmtcCoverPath, lyric?.CoverUrl);
+            return new ControlBarModel(title, subtitle, trailing, progress, playing, onAir, level, stateCol, cover,
+                                       LyricProgress: lyricProgress);
         }
-        else if (Mode == BroadcastMode.Beefweb)
+
+        if (Mode == BroadcastMode.Beefweb)
         {
             var watcher = broadcast.ActiveBeefweb;
-            if (watcher is not null)
+            if (watcher?.Status.Unsyncable is { } uns)
+                return new ControlBarModel(L.T($"Can't sync '{uns.Track}'", $"无法同步“{uns.Track}”"), "Beefweb",
+                                           L.T("Unsyncable", "不可同步"), 0f, false, onAir, 0f, Theme.Warning, default);
+
+            if (watcher?.Current is not { } snap)
+                return new ControlBarModel(L.T("Beefweb standby", "Beefweb 未播放"), "Beefweb",
+                                           null, 0f, false, onAir, 0f, Theme.Neutral, default);
+
+            var name = !string.IsNullOrEmpty(snap.Meta.DisplayName) ? snap.Meta.DisplayName : Path.GetFileName(snap.FilePath);
+            var total = TimeSpan.FromMilliseconds(snap.Meta.DurationMs);
+            var frac = 0f;
+            string? trailing = null;
+            if (total > TimeSpan.Zero)
             {
-                BroadcastTab.DrawTransport(watcher);
-                ImGui.SameLine();
+                var elapsed = snap.Position + (snap.IsPlaying ? DateTimeOffset.UtcNow - snap.AsOf : TimeSpan.Zero);
+                if (elapsed > total) elapsed = total;
+                frac = (float)(elapsed / total);
+                trailing = $"{UiUtil.FormatTime(elapsed)} / {UiUtil.FormatTime(total)}";
             }
 
-            DrawOnAir(broadcast);
-            ImGui.SameLine();
-            DrawBeefwebTrack(watcher);
+            var col = onAir ? Theme.Accent : Theme.Neutral;
+            return new ControlBarModel(name, snap.IsPlaying ? "Beefweb · Playing" : "Beefweb · Paused",
+                                       trailing, frac, snap.IsPlaying, onAir, snap.IsPlaying ? 0.5f : 0f, col, default);
         }
-        else
+
+        var player = broadcast.ActiveLocalSource;
+        var loaded = player?.State is PlaybackState.Playing or PlaybackState.Paused;
+        var trackName = loaded && player!.CurrentTrack is { } track ? track.DisplayName : L.T("Not playing", "未在播放");
+        var localPlaying = player?.State == PlaybackState.Playing;
+        var localFrac = 0f;
+        string? localTime = null;
+        Action<float>? onSeek = null;
+
+        if (loaded && player!.Position is { } pos && pos.Total > TimeSpan.Zero)
         {
-            var player = broadcast.ActiveLocalSource;
-            if (player is not null)
-            {
-                BroadcastTab.DrawTransport(player);
-                ImGui.SameLine();
-                DrawMonitor(player);
-                ImGui.SameLine();
-            }
-
-            DrawOnAir(broadcast);
-            ImGui.SameLine();
-            DrawLocalTrack(player);
+            localFrac = Math.Clamp((float)(pos.Current / pos.Total), 0f, 1f);
+            localTime = $"{UiUtil.FormatTime(pos.Current)} / {UiUtil.FormatTime(pos.Total)}";
+            var totalSec = pos.Total.TotalSeconds;
+            onSeek = f => player.Seek(TimeSpan.FromSeconds(f * totalSec));
         }
+
+        var localCol = onAir ? (status.Phase == BroadcastPhase.Live ? Theme.Accent : Theme.Warning) : Theme.Neutral;
+        return new ControlBarModel(trackName, localPlaying ? L.T("Local Queue · Playing", "本地队列 · 播放中") : L.T("Local Queue", "本地队列"),
+                                   localTime, localFrac, localPlaying, onAir, localPlaying ? 0.5f : 0f, localCol, default,
+                                   Seekable: onSeek is not null, OnSeek: onSeek);
     }
 
-    private void DrawMonitor(LocalSource player)
+    protected override float DrawActionControls(float rightX, float centerY, float btnSize, float hoverAlpha, ControlBarModel model)
     {
-        var monitor = Plugin.Monitor;
-        monitor.Sync(player);
+        if (Plugin.Broadcast is not { } broadcast) return 0f;
 
-        if (UiUtil.IconButton("monitor", monitor.Muted ? FontAwesomeIcon.VolumeMute : FontAwesomeIcon.VolumeUp,
-                              L.T(
-                                  $"Monitor volume\nRight-click to {(monitor.Muted ? "unmute" : "mute")}",
-                                  $"监听音量\n右键点击{(monitor.Muted ? "取消静音" : "静音")}")))
-            ImGui.OpenPopup("monitor-volume");
-        if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) // right click mute! yay convenience
-            monitor.ToggleMute(player);
+        var s = ImGuiHelpers.GlobalScale;
+        var gap = 4f * s;
+        var cursorX = rightX;
+        var topY = centerY - (btnSize * 0.5f);
 
+        // 1. Always-reachable ON AIR toggle ghost/pill button (subtle live dot when idle, full circular toggle on hover)
+        var onAir = broadcast.OnAir;
+        var liveSt = Mode == BroadcastMode.LiveCapture ? broadcast.ActiveLiveCapture?.HostStatus : null;
+        var btnCol = !onAir ? Theme.TextSecondary
+            : liveSt?.State == "Hibernating" ? Theme.Info
+            : broadcast.BroadcastStatus.Phase == BroadcastPhase.Live ? Theme.Danger
+            : Theme.Warning;
+        var onAirAlpha = BarStyle == ControlBarStyle.UltraCompact
+                             ? hoverAlpha
+                             : (onAir ? 0.65f + (0.35f * hoverAlpha) : 0.38f + (0.62f * hoverAlpha));
+
+        if (onAirAlpha > 0.03f)
+        {
+            cursorX -= btnSize;
+            var tip = L.T(
+                $"{BroadcastTab.StatusText(broadcast.BroadcastStatus)}\nClick to go {(onAir ? "off" : "on")} air.",
+                $"{BroadcastTab.StatusText(broadcast.BroadcastStatus)}\n点击{(onAir ? "停止" : "开始")}播歌。");
+            if (UiWidgets.GhostIconButton(Theme, "bbar_onair",
+                                          onAir ? FontAwesomeIcon.BroadcastTower : FontAwesomeIcon.PowerOff,
+                                          tip, new Vector2(cursorX, topY), btnSize,
+                                          btnCol, onAirAlpha, filledPill: onAir && hoverAlpha > 0.25f))
+                broadcast.SetOnAir(!onAir);
+            cursorX -= gap;
+        }
+
+        // 2. Hover-reveal transport & monitor buttons for Local / Beefweb
+        if (hoverAlpha > 0.05f)
+        {
+            if (Mode == BroadcastMode.Beefweb && broadcast.ActiveBeefweb is { Status.Connected: true } watcher)
+            {
+                cursorX -= btnSize;
+                if (UiWidgets.GhostIconButton(Theme, "bbar_bwnext", FontAwesomeIcon.Forward, L.T("Next", "下一首"),
+                                              new Vector2(cursorX, topY), btnSize, opacity: hoverAlpha))
+                    watcher.Next();
+                cursorX -= gap;
+
+                var playing = watcher.Current is { IsPlaying: true };
+                cursorX -= btnSize;
+                if (UiWidgets.GhostIconButton(Theme, "bbar_bwplay", playing ? FontAwesomeIcon.Pause : FontAwesomeIcon.Play,
+                                              playing ? L.T("Pause", "暂停") : L.T("Play", "播放"),
+                                              new Vector2(cursorX, topY), btnSize, Theme.TextPrimary, hoverAlpha))
+                    watcher.TogglePlay();
+                cursorX -= gap;
+
+                cursorX -= btnSize;
+                if (UiWidgets.GhostIconButton(Theme, "bbar_bwprev", FontAwesomeIcon.Backward, L.T("Previous", "上一首"),
+                                              new Vector2(cursorX, topY), btnSize, opacity: hoverAlpha))
+                    watcher.Previous();
+                cursorX -= gap;
+            }
+            else if (Mode is BroadcastMode.Folder or BroadcastMode.Mod && broadcast.ActiveLocalSource is { } player)
+            {
+                var monitor = Plugin.Monitor;
+                monitor.Sync(player);
+
+                cursorX -= btnSize;
+                if (UiWidgets.GhostIconButton(Theme, "bbar_mon",
+                                              monitor.Muted ? FontAwesomeIcon.VolumeMute : FontAwesomeIcon.VolumeUp,
+                                              L.T($"Monitor volume\nRight-click to {(monitor.Muted ? "unmute" : "mute")}",
+                                                  $"监听音量\n右键点击{(monitor.Muted ? "取消静音" : "静音")}"),
+                                              new Vector2(cursorX, topY), btnSize,
+                                              monitor.Muted ? Theme.Danger : null, hoverAlpha))
+                    ImGui.OpenPopup("monitor-volume");
+                if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
+                    monitor.ToggleMute(player);
+                cursorX -= gap;
+
+                cursorX -= btnSize;
+                if (UiWidgets.GhostIconButton(Theme, "bbar_next", FontAwesomeIcon.Forward, L.T("Next", "下一首"),
+                                              new Vector2(cursorX, topY), btnSize, opacity: hoverAlpha))
+                    player.Next();
+                cursorX -= gap;
+
+                var playing = player.State == PlaybackState.Playing;
+                cursorX -= btnSize;
+                if (UiWidgets.GhostIconButton(Theme, "bbar_play", playing ? FontAwesomeIcon.Pause : FontAwesomeIcon.Play,
+                                              playing ? L.T("Pause", "暂停") : L.T("Play", "播放"),
+                                              new Vector2(cursorX, topY), btnSize, Theme.TextPrimary, hoverAlpha))
+                {
+                    if (playing) player.Pause();
+                    else if (player.State == PlaybackState.Paused) player.Resume();
+                    else player.Play();
+                }
+                cursorX -= gap;
+
+                cursorX -= btnSize;
+                if (UiWidgets.GhostIconButton(Theme, "bbar_prev", FontAwesomeIcon.Backward, L.T("Previous", "上一首"),
+                                              new Vector2(cursorX, topY), btnSize, opacity: hoverAlpha))
+                    player.Prev();
+                cursorX -= gap;
+            }
+        }
+
+        return MathF.Max(0f, rightX - cursorX);
+    }
+
+    protected override void DrawPopups()
+    {
+        if (Plugin.Broadcast?.ActiveLocalSource is not { } player) return;
         using var opaque = Opaque();
         ImGui.SetNextWindowSize(new Vector2(260f * ImGuiHelpers.GlobalScale, 0f));
         if (!ImGui.BeginPopup("monitor-volume")) return;
-        BroadcastTab.DrawMonitorVolume(monitor, player);
+        BroadcastTab.DrawMonitorVolume(Theme, Plugin.Monitor, player);
         ImGui.EndPopup();
-    }
-
-    private static void DrawOnAir(BroadcastManager broadcast)
-    {
-        var status = broadcast.BroadcastStatus;
-        var onAir = broadcast.OnAir;
-        Vector4? color = status.Phase switch
-        {
-            BroadcastPhase.OffAir => null,
-            BroadcastPhase.Live => LiveColor,
-            _ => PendingColor,
-        };
-
-        var label = L.T("ON AIR", onAir ? "播歌中" : "开播");
-        bool pressed;
-        if (color is { } c)
-        {
-            using var colors = ImRaii.PushColor(ImGuiCol.Button, c)
-                                     .Push(ImGuiCol.ButtonHovered, c with { W = 0.85f })
-                                     .Push(ImGuiCol.ButtonActive, c with { W = 0.7f });
-            pressed = ImGui.Button($"{label}##onair");
-        }
-        else
-        {
-            using var dim = ImRaii.PushColor(ImGuiCol.Text, ImGui.GetColorU32(ImGuiCol.TextDisabled));
-            pressed = ImGui.Button($"{label}##onair");
-        }
-
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(L.T(
-                $"{BroadcastTab.StatusText(status)}\nClick to go {(onAir ? "off" : "on")} air.",
-                $"{BroadcastTab.StatusText(status)}\n点击{(onAir ? "停止" : "开始")}播歌。"));
-        if (pressed) broadcast.SetOnAir(!onAir);
-    }
-
-    private void DrawLiveCaptureTrack(LiveCaptureSource? source)
-    {
-        var width = ImGui.GetContentRegionAvail().X;
-        if (source is null)
-        {
-            var empty = 0f;
-            UiUtil.TrackBox(theme, "##track", width, L.T("Live Capture idle", "实时内录未启动"), null, ref empty, 0f, false, false);
-            return;
-        }
-
-        var st = source.HostStatus;
-        var smtc = source.CurrentSmtcTrack;
-        var title = !string.IsNullOrWhiteSpace(smtc?.DisplayName)
-                        ? smtc.DisplayName
-                        : !string.IsNullOrEmpty(st.CapturedProcessName)
-                            ? st.CapturedProcessName
-                            : L.T("Live Capture", "实时内录");
-
-        var trailing = st.State switch
-        {
-            "Streaming" => L.T("LIVE", "直播中"),
-            "Hibernating" => L.T("Hibernating", "静音休眠"),
-            "Connecting" => L.T("Connecting...", "连接中..."),
-            "Reconnecting" => L.T("Reconnecting...", "重连中..."),
-            "Conflict" => L.T("Switching...", "切换中..."),
-            "Error" => L.T("Error", "出错"),
-            _ => L.T("Idle", "未启动"),
-        };
-
-        var lyric = st.CurrentLyric;
-        if (st.Active && lyric is { DurationMs: > 0 })
-        {
-            var curMs = Math.Clamp(
-                lyric.PositionMs + (lyric.IsPlaying ? Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - lyric.TimestampUnixMs) : 0),
-                0,
-                lyric.DurationMs);
-            var curSec = (float)(curMs / 1000.0);
-            var totalSec = (float)(lyric.DurationMs / 1000.0);
-            var timeStr = $"{UiUtil.FormatTime(TimeSpan.FromMilliseconds(curMs))} / {UiUtil.FormatTime(TimeSpan.FromMilliseconds(lyric.DurationMs))}";
-            var liveTrailing = st.State == "Streaming"
-                                   ? $"{timeStr} · {(lyric.IsPlaying ? trailing : L.T("Paused", "已暂停"))}"
-                                   : $"{timeStr} · {trailing}";
-            UiUtil.TrackBox(theme, "##track", width, title, liveTrailing, ref curSec, totalSec, st.State == "Streaming" && lyric.IsPlaying, false);
-            return;
-        }
-
-        var meter = st.Active && st.PeakLevel > 0.0002f ? Math.Clamp(MathF.Pow(st.PeakLevel, 0.45f), 0f, 1f) : 0f;
-        UiUtil.TrackBox(theme, "##track", width, title, trailing, ref meter, 1f, st.State == "Streaming", false);
-    }
-
-    private void DrawLocalTrack(LocalSource? player)
-    {
-        var width = ImGui.GetContentRegionAvail().X;
-        var loaded = player?.State is PlaybackState.Playing or PlaybackState.Paused;
-        var name = loaded && player!.CurrentTrack is { } track ? track.DisplayName : L.T("Not playing", "未在播放");
-
-        if (!loaded || player!.Position is not { } pos || pos.Total <= TimeSpan.Zero)
-        {
-            seek.Reset();
-            var empty = 0f;
-            UiUtil.TrackBox(theme, "##track", width, name, null, ref empty, 0f, false, false);
-            return;
-        }
-
-        var shown = TimeSpan.FromSeconds(seek.Track((float)pos.Current.TotalSeconds));
-        var r = UiUtil.TrackBox(theme, "##track", width, name,
-                                $"{UiUtil.FormatTime(shown)} / {UiUtil.FormatTime(pos.Total)}", ref seek.Value,
-                                (float)pos.Total.TotalSeconds, player.State == PlaybackState.Playing, true);
-        if (seek.Apply(r) is { } target)
-            player.Seek(TimeSpan.FromSeconds(target));
-    }
-
-    private void DrawBeefwebTrack(Watcher? watcher)
-    {
-        var width = ImGui.GetContentRegionAvail().X;
-        var value = 0f;
-        var max = 0f;
-
-        if (watcher?.Status.Unsyncable is { } uns)
-        {
-            UiUtil.TrackBox(theme, "##track", width,
-                            L.T($"Can't sync '{uns.Track}'", $"无法同步“{uns.Track}”"), null, ref value, max, false, false);
-            return;
-        }
-
-        if (watcher?.Current is not { } snap)
-        {
-            UiUtil.TrackBox(theme, "##track", width, L.T("Not playing", "未在播放"), null, ref value, max, false, false);
-            return;
-        }
-
-        var name = !string.IsNullOrEmpty(snap.Meta.DisplayName) ? snap.Meta.DisplayName : Path.GetFileName(snap.FilePath);
-        string? trailing = null;
-        var total = TimeSpan.FromMilliseconds(snap.Meta.DurationMs);
-        if (total > TimeSpan.Zero)
-        {
-            var elapsed = snap.Position + (snap.IsPlaying ? DateTimeOffset.UtcNow - snap.AsOf : TimeSpan.Zero);
-            if (elapsed > total) elapsed = total;
-            value = (float)elapsed.TotalSeconds;
-            max = (float)total.TotalSeconds;
-            trailing = $"{UiUtil.FormatTime(elapsed)} / {UiUtil.FormatTime(total)}";
-        }
-
-        UiUtil.TrackBox(theme, "##track", width, name, trailing, ref value, max, snap.IsPlaying, false);
     }
 }

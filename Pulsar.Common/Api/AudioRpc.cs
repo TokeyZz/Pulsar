@@ -101,11 +101,12 @@ public partial record LiveCaptureConfig(
     string PublishUrl,
     int DirectListenPort,
     string RoomId,
-    int BitrateKbps = 128,
+    int BitrateKbps = 256,
     int FramesPerBatch = 5,
     LiveProxyConfig? Proxy = null,
     bool EnableLyrics = true,
-    int LyricOffsetMs = 0);
+    int LyricOffsetMs = 0,
+    bool EnableAutoGain = false);
 
 [GenerateShape]
 public partial record LiveCaptureStatus(
@@ -123,7 +124,8 @@ public partial record LiveCaptureStatus(
     string? SmtcAlbum = null,
     bool SmtcIsPlaying = false,
     float AppliedGain = 1f,
-    LiveLyricSnapshot? CurrentLyric = null);
+    LiveLyricSnapshot? CurrentLyric = null,
+    string? SmtcCoverPath = null);
 
 [GenerateShape]
 public partial record EngineSnapshot(

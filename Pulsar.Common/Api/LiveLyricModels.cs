@@ -19,4 +19,5 @@ public partial record LiveLyricSnapshot(
     int OffsetMs = 0,
     long LineStartMs = 0,
     long LineEndMs = 0,
-    string? WordTimings = null);
+    string? WordTimings = null,
+    string? CoverUrl = null);

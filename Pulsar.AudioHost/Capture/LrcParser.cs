@@ -18,6 +18,7 @@ internal sealed partial class ParsedLyrics
     public string Source { get; }
     public bool HasSyncedLines => lines.Count > 0;
     public IReadOnlyList<LyricLine> Lines => lines;
+    public string? CoverUrl { get; set; }
 
     public ParsedLyrics(IReadOnlyList<LyricLine> lines, string source)
     {

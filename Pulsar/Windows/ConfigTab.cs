@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
 using Dalamud.Interface.ImGuiFileDialog;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
@@ -15,6 +16,9 @@ namespace Pulsar.Windows;
 
 internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManager, UiTheme theme) : IDisposable
 {
+    private int subTab; // 0=Appearance & General, 1=Lyrics, 2=Proxy, 3=Tools
+    private bool notifyOpen;
+
     private string inputFolder = "";
     private string outputFolder = "";
     private Task? conversion;
@@ -36,343 +40,478 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
 
     public void Draw()
     {
+        var s = ImGuiHelpers.GlobalScale;
+        string[] subLabels =
+        [
+            L.T("General", "外观与常规"),
+            L.T("Lyrics", "角色歌词"),
+            L.T("Proxy", "网络代理"),
+            L.T("Tools", "高级工具"),
+        ];
+
+        var picked = UiWidgets.SegmentedControl(theme, "cfg_subtabs", subLabels, subTab, height: 28f * s);
+        if (picked >= 0) subTab = picked;
+        ImGuiHelpers.ScaledDummy(6f);
+
         using var child = ImRaii.Child("##config-scroll");
         if (!child) return;
 
-        UiUtil.SectionHeader(theme, L.T("LANGUAGE", "语言 / LANGUAGE"));
-        var langLabels = new[]
+        switch (subTab)
         {
-            L.T("Auto (System Language)", "自动（跟随系统语言）"),
-            "简体中文",
-            "English",
-        };
-        var langIdx = (int)plugin.Configuration.Language;
-        ImGui.SetNextItemWidth(220f * ImGuiHelpers.GlobalScale);
-        if (ImGui.Combo($"{L.T("Display Language", "界面语言")}##uiLanguage", ref langIdx, langLabels, langLabels.Length))
-        {
-            plugin.Configuration.Language = (UiLanguage)langIdx;
-            L.SetLanguage(plugin.Configuration.Language);
-            plugin.Configuration.Save();
+            case 0:
+                DrawAppearanceAndGeneral();
+                break;
+            case 1:
+                DrawOverheadLyricsSubTab();
+                break;
+            case 2:
+                DrawLiveProxySubTab();
+                break;
+            case 3:
+                DrawAdvancedToolsSubTab();
+                break;
         }
-
-        DrawLiveProxySection();
-
-        UiUtil.SectionHeader(theme, L.T("VOLUME", "音量与背景音乐"));
-        ImGui.TextDisabled(L.T("Mute in-game BGM:", "自动静音游戏背景音乐（BGM）："));
-        DrawCheckbox($"{L.T("While listening to someone else", "正在收听他人播歌时")}##bgmListen",
-                     plugin.Configuration.MuteGameBgmWhileListening, value =>
-        {
-            plugin.Configuration.MuteGameBgmWhileListening = value;
-            plugin.RefreshBgmMute();
-        });
-        DrawCheckbox($"{L.T("While broadcasting or monitoring locally", "正在播歌或本地监听时")}##bgmBroadcast",
-                     plugin.Configuration.MuteGameBgmWhileBroadcasting, value =>
-        {
-            plugin.Configuration.MuteGameBgmWhileBroadcasting = value;
-            plugin.RefreshBgmMute();
-        });
-
-        UiUtil.SectionHeader(theme, L.T("CONTROL BARS", "悬浮控制条"));
-        var opacity = Math.Clamp(plugin.Configuration.ControlBarOpacity, ControlBar.MinOpacity, 1f);
-        var r = UiUtil.TrackBox(theme, "##bar-opacity", ImGui.GetContentRegionAvail().X,
-                                L.T("Opacity", "不透明度"), $"{opacity * 100f:0}%",
-                                ref opacity, 1f, true, true);
-        plugin.Configuration.ControlBarOpacity = MathF.Max(ControlBar.MinOpacity, MathF.Round(opacity, 2));
-        if (r.Deactivated) plugin.Configuration.Save();
-        DrawCheckbox($"{L.T("Make bar fully opaque on mouseover", "鼠标悬停在控制条上时恢复完全不透明")}##barHoverOpaque",
-                     plugin.Configuration.ControlBarOpaqueOnHover,
-                     value => plugin.Configuration.ControlBarOpaqueOnHover = value);
-        DrawCheckbox($"{L.T("Lock control bars position & size", "锁定悬浮控制条位置与大小")}##barLock",
-                     plugin.Configuration.LockControlBars,
-                     value => plugin.Configuration.LockControlBars = value);
-
-        DrawOverheadLyricsSection();
-
-        UiUtil.SectionHeader(theme, L.T("NOTIFICATIONS", "聊天栏提醒"));
-        ImGui.TextDisabled(L.T("Notify when nearby broadcaster is detected:", "检测到附近有人播歌时提醒："));
-        DrawCheckbox($"{L.T("Normally", "正常情况")}##notifyNormal", plugin.Configuration.NotifyNearbyBroadcaster,
-                     value => plugin.Configuration.NotifyNearbyBroadcaster = value);
-        DrawCheckbox($"{L.T("When Auto-play is Off", "当“自动收听”关闭时")}##notifyAutoOff",
-                     plugin.Configuration.NotifyNearbyBroadcasterAutoPlayOff,
-                     value => plugin.Configuration.NotifyNearbyBroadcasterAutoPlayOff = value);
-        DrawCheckbox($"{L.T("While you are broadcasting", "当你自己正在播歌时")}##notifyWhileBcast",
-                     plugin.Configuration.NotifyNearbyBroadcasterWhileBroadcasting,
-                     value => plugin.Configuration.NotifyNearbyBroadcasterWhileBroadcasting = value);
-
-        ImGuiHelpers.ScaledDummy(5f);
-
-        DrawCheckbox($"{L.T("Playback starts while listening volume is muted or zero", "开始收听但音量处于静音或为 0 时提醒")}##notifyMuted",
-                     plugin.Configuration.NotifyMutedPlayback,
-                     value => plugin.Configuration.NotifyMutedPlayback = value);
-        DrawCheckbox($"{L.T("When the song changes", "切换歌曲时提醒")}##notifyTrack",
-                     plugin.Configuration.NotifyListeningTrackChanged,
-                     value => plugin.Configuration.NotifyListeningTrackChanged = value);
-
-        ImGuiHelpers.ScaledDummy(5f);
-
-        DrawCheckbox($"{L.T("A Beefweb source cannot be synchronized", "Beefweb 音源无法同步时提醒")}##notifyUnsync",
-                     plugin.Configuration.NotifyUnsyncableBroadcast,
-                     value => plugin.Configuration.NotifyUnsyncableBroadcast = value);
-
-        UiUtil.SectionHeader(theme, L.T("DEBUG", "调试"));
-
-        var debug = plugin.Configuration.DebugMode;
-        if (ImGui.Checkbox($"{L.T("Debug Mode", "调试模式（显示 Debug 页）")}##debugMode", ref debug))
-        {
-            plugin.Configuration.DebugMode = debug;
-            plugin.Configuration.Save();
-        }
-
-        DrawScdConverter();
     }
 
-    private void DrawOverheadLyricsSection()
+    // =========================================================================
+    // Sub-tab 0: Appearance & General
+    // =========================================================================
+
+    private void DrawAppearanceAndGeneral()
     {
-        UiUtil.SectionHeader(theme, L.T("PROJECTED LYRICS", "角色投影歌词"));
         var cfg = plugin.Configuration;
+        var s = ImGuiHelpers.GlobalScale;
 
-        DrawCheckbox($"{L.T("Show projected lyrics on character", "显示角色投影歌词")}##overheadLyricsEnabled",
-                     cfg.ShowOverheadLyrics,
-                     value => cfg.ShowOverheadLyrics = value);
-
-        if (!cfg.ShowOverheadLyrics) return;
-
-        using var indent = ImRaii.PushIndent(16f * ImGuiHelpers.GlobalScale);
-
-        DrawCheckbox($"{L.T("Show above own character while broadcasting", "播歌时在自己头顶显示歌词")}##overheadOwn",
-                     cfg.ShowOwnOverheadLyrics,
-                     value => cfg.ShowOwnOverheadLyrics = value);
-
-        DrawCheckbox($"{L.T("Hide lyrics when song is paused", "歌曲暂停时自动隐藏歌词")}##overheadHidePaused",
-                     cfg.OverheadLyricsHideWhenPaused,
-                     value => cfg.OverheadLyricsHideWhenPaused = value);
-
-        DrawCheckbox($"{L.T("Enable karaoke highlight (per-character sweep)", "启用逐字高亮进度效果")}##overheadKaraoke",
-                     cfg.OverheadLyricsKaraokeEnabled,
-                     value => cfg.OverheadLyricsKaraokeEnabled = value);
-
-        DrawCheckbox($"{L.T("Show translation line", "显示翻译歌词（双行）")}##overheadTrans",
-                     cfg.OverheadLyricsShowTranslation,
-                     value => cfg.OverheadLyricsShowTranslation = value);
-
-        DrawCheckbox($"{L.T("Show track title during intro/instrumental", "前奏/间奏或无歌词时显示歌名")}##overheadIdleTitle",
-                     cfg.OverheadLyricsShowTrackWhenIdle,
-                     value => cfg.OverheadLyricsShowTrackWhenIdle = value);
-
-        DrawCheckbox($"{L.T("Show translucent background pill", "显示半透明深色底框")}##overheadBg",
-                     cfg.OverheadLyricsShowBackground,
-                     value => cfg.OverheadLyricsShowBackground = value);
-
-        var scale = ImGuiHelpers.GlobalScale;
-        var sliderW = 240f * scale;
-
-        var layoutLabels = new[]
+        // 1. UI Theme Swatches
+        using (UiWidgets.BeginCard(theme))
         {
-            L.T("Overhead (Horizontal)", "头顶横向"),
-            L.T("Both Sides (Vertical)", "身体左右双侧竖排"),
-            L.T("Right Side (Vertical)", "身体右侧竖排"),
-            L.T("Left Side (Vertical)", "身体左侧竖排"),
-        };
-        var layoutIdx = (int)cfg.OverheadLyricsLayout;
-        if (layoutIdx < 0 || layoutIdx >= layoutLabels.Length) layoutIdx = 0;
-        ImGui.SetNextItemWidth(sliderW);
-        if (ImGui.Combo($"{L.T("Display Layout", "歌词排列方式")}##overheadLayout", ref layoutIdx, layoutLabels, layoutLabels.Length))
-        {
-            cfg.OverheadLyricsLayout = (OverheadLyricLayout)layoutIdx;
-            cfg.Save();
-        }
+            UiWidgets.CardTitle(theme, FontAwesomeIcon.Palette, L.T("UI Theme", "界面主题配色"),
+                                UiTheme.GetThemeName(cfg.UiTheme));
+            ImGuiHelpers.ScaledDummy(4f);
 
-        var presetLabels = new[]
-        {
-            L.T("Warm Gold (Classic)", "暖金暮色（默认）"),
-            L.T("Sky Cyan", "晴空青蓝"),
-            L.T("Sakura Pink", "樱花粉"),
-            L.T("Mint Green", "薄荷绿"),
-            L.T("Violet Glow", "星夜紫"),
-            L.T("Pure White", "纯白对比"),
-            L.T("Custom", "自定义颜色"),
-        };
-        var presetIdx = (int)cfg.OverheadLyricsColorPreset;
-        if (presetIdx < 0 || presetIdx >= presetLabels.Length) presetIdx = 0;
-        ImGui.SetNextItemWidth(sliderW);
-        if (ImGui.Combo($"{L.T("Color Theme", "歌词配色方案")}##overheadColorPreset", ref presetIdx, presetLabels, presetLabels.Length))
-        {
-            cfg.OverheadLyricsColorPreset = (OverheadLyricColorPreset)presetIdx;
-            cfg.Save();
-        }
-
-        var (hiCol, unhiCol, transCol) = OverheadLyricsOverlay.ResolveColors(cfg);
-        if (cfg.OverheadLyricsColorPreset == OverheadLyricColorPreset.Custom)
-        {
-            var customHi = cfg.OverheadLyricsHighlightColor;
-            if (ImGui.ColorEdit3($"{L.T("Highlighted Color", "已高亮歌词颜色")}##overheadColHi", ref customHi))
+            var currentTheme = cfg.UiTheme;
+            if (UiWidgets.ThemeSwatchGrid(theme, ref currentTheme))
             {
-                cfg.OverheadLyricsHighlightColor = customHi;
-                cfg.Save();
-            }
-
-            var customUnhi = cfg.OverheadLyricsUnhighlightColor;
-            if (ImGui.ColorEdit3($"{L.T("Unhighlighted Color", "未高亮歌词颜色")}##overheadColUnhi", ref customUnhi))
-            {
-                cfg.OverheadLyricsUnhighlightColor = customUnhi;
-                cfg.Save();
-            }
-
-            var customTrans = cfg.OverheadLyricsTranslationColor;
-            if (ImGui.ColorEdit3($"{L.T("Translation Color", "翻译歌词颜色")}##overheadColTrans", ref customTrans))
-            {
-                cfg.OverheadLyricsTranslationColor = customTrans;
+                cfg.UiTheme = currentTheme;
+                theme.SetPreset(currentTheme);
                 cfg.Save();
             }
         }
-        else
+
+        // 2. Floating Control Bars Style & Behavior
+        using (UiWidgets.BeginCard(theme))
         {
-            ImGui.SameLine();
-            ImGui.ColorButton("##previewHi", new Vector4(hiCol, 1f), ImGuiColorEditFlags.NoTooltip | ImGuiColorEditFlags.NoDragDrop);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(L.T("Highlighted", "已高亮"));
-            ImGui.SameLine();
-            ImGui.ColorButton("##previewUnhi", new Vector4(unhiCol, 1f), ImGuiColorEditFlags.NoTooltip | ImGuiColorEditFlags.NoDragDrop);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(L.T("Unhighlighted", "未高亮"));
-            ImGui.SameLine();
-            ImGui.ColorButton("##previewTrans", new Vector4(transCol, 1f), ImGuiColorEditFlags.NoTooltip | ImGuiColorEditFlags.NoDragDrop);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(L.T("Translation", "翻译"));
+            UiWidgets.CardTitle(theme, FontAwesomeIcon.WindowRestore, L.T("Floating Control Bars", "悬浮控制条样式"),
+                                UiTheme.GetBarStyleName(cfg.ControlBarStyle));
+            ImGuiHelpers.ScaledDummy(4f);
+
+            var barStyle = cfg.ControlBarStyle;
+            if (UiWidgets.BarStyleSelector(theme, ref barStyle))
+            {
+                cfg.ControlBarStyle = barStyle;
+                cfg.Save();
+            }
+
+            UiWidgets.SubtleDivider(theme, 4f);
+
+            var opacity = Math.Clamp(cfg.ControlBarOpacity, ControlBar.MinOpacity, 1f);
+            var opRes = UiWidgets.LabeledSlimSlider(theme, "bar_opacity",
+                                                    L.T("Idle Opacity", "静置不透明度"),
+                                                    $"{opacity * 100f:0}%",
+                                                    ref opacity, ControlBar.MinOpacity, 1f);
+            if (opRes.Changed)
+                cfg.ControlBarOpacity = MathF.Max(ControlBar.MinOpacity, MathF.Round(opacity, 2));
+            if (opRes.Deactivated)
+                cfg.Save();
+
+            DrawSwitch("barHoverOpaque",
+                       L.T("Full opacity on hover", "鼠标悬停时平滑恢复不透明"),
+                       cfg.ControlBarOpaqueOnHover,
+                       v => cfg.ControlBarOpaqueOnHover = v);
+            DrawSwitch("barLock",
+                       L.T("Lock bar position & width", "锁定悬浮控制条位置与宽度"),
+                       cfg.LockControlBars,
+                       v => cfg.LockControlBars = v);
         }
 
-        if (cfg.OverheadLyricsLayout == OverheadLyricLayout.Overhead)
+        // 3. Language & In-Game BGM
+        using (UiWidgets.BeginCard(theme))
         {
-            var screenOffset = Math.Clamp(cfg.OverheadLyricsScreenOffsetY, -60f, 240f);
-            ImGui.SetNextItemWidth(sliderW);
-            if (ImGui.SliderFloat($"{L.T("Vertical Offset (Screen)", "头顶垂直偏移（屏幕像素）")}##overheadScreenOffset", ref screenOffset, -60f, 240f, "%.0f px"))
-                cfg.OverheadLyricsScreenOffsetY = screenOffset;
-            if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(L.T(
-                    "0 px = Nameplate base; ~50-60 px = just above Name + Title (zoom-invariant).",
-                    "0 px 为角色名牌底部；约 50~60 px 位于角色名牌/称号正上方，不受镜头缩放影响。"));
+            UiWidgets.CardTitle(theme, FontAwesomeIcon.Globe, L.T("Language & Audio", "语言与游戏音效"));
+            ImGuiHelpers.ScaledDummy(4f);
+
+            string[] langLabels =
+            [
+                L.T("Auto", "跟随系统"),
+                "简体中文",
+                "English",
+            ];
+            var langPicked = UiWidgets.SegmentedControl(theme, "ui_lang_seg", langLabels, (int)cfg.Language, height: 26f * s);
+            if (langPicked >= 0)
+            {
+                cfg.Language = (UiLanguage)langPicked;
+                L.SetLanguage(cfg.Language);
+                cfg.Save();
+            }
+
+            UiWidgets.SubtleDivider(theme, 4f);
+            ImGui.TextColored(theme.TextSecondary, L.T("Auto-mute in-game BGM", "自动静音游戏背景音乐（BGM）"));
+
+            DrawSwitch("bgmListen",
+                       L.T("While listening to someone else", "正在收听他人播歌时"),
+                       cfg.MuteGameBgmWhileListening,
+                       v =>
+                       {
+                           cfg.MuteGameBgmWhileListening = v;
+                           plugin.RefreshBgmMute();
+                       });
+            DrawSwitch("bgmBroadcast",
+                       L.T("While broadcasting or monitoring locally", "正在播歌或本地监听时"),
+                       cfg.MuteGameBgmWhileBroadcasting,
+                       v =>
+                       {
+                           cfg.MuteGameBgmWhileBroadcasting = v;
+                           plugin.RefreshBgmMute();
+                       });
         }
-        else
+
+        // 4. Chat Notifications (Collapsible Card)
+        var enabledCount =
+            (cfg.NotifyNearbyBroadcaster ? 1 : 0) +
+            (cfg.NotifyNearbyBroadcasterAutoPlayOff ? 1 : 0) +
+            (cfg.NotifyNearbyBroadcasterWhileBroadcasting ? 1 : 0) +
+            (cfg.NotifyMutedPlayback ? 1 : 0) +
+            (cfg.NotifyListeningTrackChanged ? 1 : 0) +
+            (cfg.NotifyUnsyncableBroadcast ? 1 : 0);
+
+        using (UiWidgets.BeginCard(theme))
         {
-            var sideX = Math.Clamp(cfg.OverheadLyricsSideOffsetX, 20f, 320f);
-            ImGui.SetNextItemWidth(sliderW);
-            if (ImGui.SliderFloat($"{L.T("Horizontal Spacing (Screen)", "身体左右间距（屏幕像素）")}##overheadSideX", ref sideX, 20f, 320f, "%.0f px"))
-                cfg.OverheadLyricsSideOffsetX = sideX;
-            if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
+            if (UiWidgets.CollapsibleHeader(theme, "cfg_notify", FontAwesomeIcon.Bell,
+                                            L.T("Chat Notifications", "聊天栏提醒"), ref notifyOpen,
+                                            L.T($"{enabledCount} / 6 active", $"已开启 {enabledCount} / 6")))
+            {
+                UiWidgets.SubtleDivider(theme, 3f);
+                ImGui.TextColored(theme.TextMuted, L.T("Notify when a nearby broadcaster is detected:", "检测到附近有人播歌时提醒："));
 
-            var sideY = Math.Clamp(cfg.OverheadLyricsSideOffsetY, -180f, 180f);
-            ImGui.SetNextItemWidth(sliderW);
-            if (ImGui.SliderFloat($"{L.T("Vertical Offset (Screen)", "垂直上下微调（屏幕像素）")}##overheadSideY", ref sideY, -180f, 180f, "%.0f px"))
-                cfg.OverheadLyricsSideOffsetY = sideY;
-            if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
+                DrawSwitch("notifyNormal", L.T("Normally", "正常情况"),
+                           cfg.NotifyNearbyBroadcaster, v => cfg.NotifyNearbyBroadcaster = v);
+                DrawSwitch("notifyAutoOff", L.T("When Auto-play is Off", "当「自动收听」关闭时"),
+                           cfg.NotifyNearbyBroadcasterAutoPlayOff, v => cfg.NotifyNearbyBroadcasterAutoPlayOff = v);
+                DrawSwitch("notifyWhileBcast", L.T("While you are broadcasting", "当你自己正在播歌时"),
+                           cfg.NotifyNearbyBroadcasterWhileBroadcasting, v => cfg.NotifyNearbyBroadcasterWhileBroadcasting = v);
+
+                UiWidgets.SubtleDivider(theme, 3f);
+
+                DrawSwitch("notifyMuted", L.T("Playback starts while volume is muted / 0", "开始收听但音量静音或为 0 时提醒"),
+                           cfg.NotifyMutedPlayback, v => cfg.NotifyMutedPlayback = v);
+                DrawSwitch("notifyTrack", L.T("When the song changes", "切换歌曲时提醒"),
+                           cfg.NotifyListeningTrackChanged, v => cfg.NotifyListeningTrackChanged = v);
+                DrawSwitch("notifyUnsync", L.T("When a Beefweb track cannot sync", "Beefweb 音源无法同步时提醒"),
+                           cfg.NotifyUnsyncableBroadcast, v => cfg.NotifyUnsyncableBroadcast = v);
+            }
         }
-
-        var fontScale = Math.Clamp(cfg.OverheadLyricsFontScale, 0.8f, 2.0f);
-        ImGui.SetNextItemWidth(sliderW);
-        if (ImGui.SliderFloat($"{L.T("Font Scale", "字体大小倍率")}##overheadFontScale", ref fontScale, 0.8f, 2.0f, "%.2fx"))
-            cfg.OverheadLyricsFontScale = fontScale;
-        if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
-
-        var opacity = Math.Clamp(cfg.OverheadLyricsOpacity, 0.3f, 1.0f);
-        ImGui.SetNextItemWidth(sliderW);
-        if (ImGui.SliderFloat($"{L.T("Opacity", "不透明度")}##overheadOpacity", ref opacity, 0.3f, 1.0f, "%.2f"))
-            cfg.OverheadLyricsOpacity = opacity;
-        if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
-
-        var maxDist = Math.Clamp(cfg.OverheadLyricsMaxDistance, 10f, 80f);
-        ImGui.SetNextItemWidth(sliderW);
-        if (ImGui.SliderFloat($"{L.T("Max Visible Distance", "最大可见距离")}##overheadDist", ref maxDist, 10f, 80f, "%.0f m"))
-            cfg.OverheadLyricsMaxDistance = maxDist;
-        if (ImGui.IsItemDeactivatedAfterEdit()) cfg.Save();
     }
 
-    private void DrawScdConverter()
+    // =========================================================================
+    // Sub-tab 1: Overhead / Projected 3D Lyrics
+    // =========================================================================
+
+    private void DrawOverheadLyricsSubTab()
     {
-        UiUtil.SectionHeader(theme, L.T("SCD TO OGG", "SCD 转 OGG 工具"));
-        ImGui.TextWrapped(L.T(
-            "Extract Ogg audio from all SCD files, including subfolders. The output keeps the same folder structure. Existing files are skipped.",
-            "批量将文件夹（含子目录）中的 SCD 文件提取为 Ogg 音频，输出保留原目录结构并自动跳过已存在文件。"));
-        ImGui.TextWrapped(L.T(
-            "Only Vorbis SCDs are supported. (This is what most plugins use, except for sound effects.)",
-            "仅支持 Vorbis 编码的 SCD 文件（绝大多数音乐 Mod 均为此格式，音效除外）。"));
+        var cfg = plugin.Configuration;
+        var s = ImGuiHelpers.GlobalScale;
 
-        var running = conversion is { IsCompleted: false };
-        using (ImRaii.Disabled(running))
+        using (UiWidgets.BeginCard(theme))
         {
-            DrawFolderInput("input", L.T("Input folder", "输入文件夹"), ref inputFolder, path => inputFolder = path);
-            DrawFolderInput("output", L.T("Output folder", "输出文件夹"), ref outputFolder, path => outputFolder = path);
+            UiWidgets.CardTitle(theme, FontAwesomeIcon.CommentDots, L.T("Projected Character Lyrics", "角色投影歌词"));
+            ImGuiHelpers.ScaledDummy(3f);
 
-            using (ImRaii.Disabled(string.IsNullOrWhiteSpace(inputFolder) || string.IsNullOrWhiteSpace(outputFolder)))
+            DrawSwitch("overheadLyricsEnabled",
+                       L.T("Show projected lyrics on character", "显示角色投影歌词"),
+                       cfg.ShowOverheadLyrics,
+                       v => cfg.ShowOverheadLyrics = v,
+                       L.T("Projects synced karaoke lyrics above or beside broadcasting characters.",
+                           "在正在播歌的角色头顶或身体两侧实时投影逐字卡拉 OK 歌词。"));
+
+            if (!cfg.ShowOverheadLyrics) return;
+
+            UiWidgets.SubtleDivider(theme, 3f);
+
+            DrawSwitch("overheadOwn", L.T("Show on own character while broadcasting", "播歌时在自己角色上显示歌词"),
+                       cfg.ShowOwnOverheadLyrics, v => cfg.ShowOwnOverheadLyrics = v);
+            DrawSwitch("overheadHidePaused", L.T("Hide lyrics when song is paused", "歌曲暂停时自动隐藏歌词"),
+                       cfg.OverheadLyricsHideWhenPaused, v => cfg.OverheadLyricsHideWhenPaused = v);
+            DrawSwitch("overheadKaraoke", L.T("Karaoke per-character sweep highlight", "启用逐字卡拉 OK 扫光高亮"),
+                       cfg.OverheadLyricsKaraokeEnabled, v => cfg.OverheadLyricsKaraokeEnabled = v);
+            DrawSwitch("overheadTrans", L.T("Show translation line", "显示双行翻译歌词"),
+                       cfg.OverheadLyricsShowTranslation, v => cfg.OverheadLyricsShowTranslation = v);
+            DrawSwitch("overheadIdleTitle", L.T("Show track title during intro / instrumental", "前奏 / 间奏或无歌词时显示歌名"),
+                       cfg.OverheadLyricsShowTrackWhenIdle, v => cfg.OverheadLyricsShowTrackWhenIdle = v);
+            DrawSwitch("overheadBg", L.T("Show translucent dark pill backdrop", "显示半透明深色底框"),
+                       cfg.OverheadLyricsShowBackground, v => cfg.OverheadLyricsShowBackground = v);
+        }
+
+        // Layout + Visual Color Theme Preview Card
+        using (UiWidgets.BeginCard(theme))
+        {
+            UiWidgets.CardTitle(theme, FontAwesomeIcon.Brush, L.T("Layout & Color Theme", "排版方式与配色预览"));
+            ImGuiHelpers.ScaledDummy(4f);
+
+            string[] layoutLabels =
+            [
+                L.T("Overhead", "头顶横向"),
+                L.T("Both Sides", "双侧竖排"),
+                L.T("Right", "右侧竖排"),
+                L.T("Left", "左侧竖排"),
+            ];
+            var layoutIdx = Math.Clamp((int)cfg.OverheadLyricsLayout, 0, layoutLabels.Length - 1);
+            var pickedLayout = UiWidgets.SegmentedControl(theme, "lyric_layout_seg", layoutLabels, layoutIdx, height: 26f * s);
+            if (pickedLayout >= 0)
             {
-                if (ImGui.Button($"{L.T("Convert SCD files", "开始转换 SCD")}##convertScd"))
+                cfg.OverheadLyricsLayout = (OverheadLyricLayout)pickedLayout;
+                cfg.Save();
+            }
+
+            ImGuiHelpers.ScaledDummy(5f);
+
+            // Live visual lyric preview box
+            DrawLyricLivePreview(cfg);
+
+            ImGuiHelpers.ScaledDummy(5f);
+
+            // Visual color theme swatch cards
+            DrawLyricColorGrid(cfg);
+
+            if (cfg.OverheadLyricsColorPreset == OverheadLyricColorPreset.Custom)
+            {
+                UiWidgets.SubtleDivider(theme, 4f);
+                var customHi = cfg.OverheadLyricsHighlightColor;
+                if (ImGui.ColorEdit3($"{L.T("Highlighted Color", "已高亮歌词颜色")}##overheadColHi", ref customHi))
                 {
-                    cancellation?.Dispose();
-                    cancellation = new CancellationTokenSource();
-                    var ct = cancellation.Token;
-                    var input = inputFolder;
-                    var output = outputFolder;
-                    var gameData = Plugin.DataManager.GameData;
-                    Volatile.Write(ref progress, new ScdConversionProgress());
-                    conversion = Task.Run(() => ScdFolderConverter.Convert(input, output,
-                        path => ScdReader.ExtractAudio(path, gameData),
-                        value => Volatile.Write(ref progress, value), ct), ct);
+                    cfg.OverheadLyricsHighlightColor = customHi;
+                    cfg.Save();
+                }
+
+                var customUnhi = cfg.OverheadLyricsUnhighlightColor;
+                if (ImGui.ColorEdit3($"{L.T("Unhighlighted Color", "未高亮歌词颜色")}##overheadColUnhi", ref customUnhi))
+                {
+                    cfg.OverheadLyricsUnhighlightColor = customUnhi;
+                    cfg.Save();
+                }
+
+                var customTrans = cfg.OverheadLyricsTranslationColor;
+                if (ImGui.ColorEdit3($"{L.T("Translation Color", "翻译歌词颜色")}##overheadColTrans", ref customTrans))
+                {
+                    cfg.OverheadLyricsTranslationColor = customTrans;
+                    cfg.Save();
                 }
             }
         }
 
-        if (conversion is null) return;
-        var completed = conversion.IsCompleted;
-        var snapshot = Volatile.Read(ref progress);
-        var status = !completed ? L.T("Converting...", "正在转换...") :
-                     conversion.IsCanceled ? L.T("Cancelled.", "已取消。") :
-                     conversion.IsFaulted ? L.T("Stopped.", "已停止。") :
-                     L.T("Finished.", "转换完成。");
-        ImGui.TextWrapped(L.T(
-            $"{status} {snapshot.Converted} converted, {snapshot.Skipped} skipped, {snapshot.Failed} failed.",
-            $"{status} 已转换 {snapshot.Converted} 个，跳过 {snapshot.Skipped} 个，失败 {snapshot.Failed} 个。"));
-        if (!completed)
+        // Positioning & Scaling Card
+        using (UiWidgets.BeginCard(theme))
         {
-            using var disabled = ImRaii.Disabled(cancellation!.IsCancellationRequested);
-            if (ImGui.Button($"{L.T("Cancel conversion", "取消转换")}##cancelScd")) cancellation.Cancel();
-        }
-        if (snapshot.LastError is { } error)
-            ImGui.TextWrapped(L.T($"Last file error: {error}", $"最近文件错误：{error}"));
-        if (conversion.Exception is { } exception)
-            ImGui.TextWrapped(L.T($"Conversion error: {exception.GetBaseException().Message}",
-                                  $"转换出错：{exception.GetBaseException().Message}"));
-    }
+            UiWidgets.CardTitle(theme, FontAwesomeIcon.ArrowsAlt, L.T("Position & Scaling", "位置与视觉微调"));
+            ImGuiHelpers.ScaledDummy(3f);
 
-    private void DrawFolderInput(string idKey, string label, ref string folder, Action<string> selected)
-    {
-        ImGui.TextUnformatted(label);
-        ImGui.SetNextItemWidth(Math.Max(100f, ImGui.GetContentRegionAvail().X - 85f * ImGuiHelpers.GlobalScale));
-        ImGui.InputText($"##scd-{idKey}", ref folder, 4096);
-        ImGui.SameLine();
-        if (ImGui.Button($"{L.T("Browse", "浏览")}##scd-{idKey}"))
-            fileDialogManager.OpenFolderDialog(L.T($"Select SCD {idKey} folder", $"选择 SCD {label}"), (success, path) =>
+            if (cfg.OverheadLyricsLayout == OverheadLyricLayout.Overhead)
             {
-                if (success) selected(path);
-            });
+                var screenOffset = Math.Clamp(cfg.OverheadLyricsScreenOffsetY, -60f, 240f);
+                var r = UiWidgets.LabeledSlimSlider(
+                    theme, "overheadScreenOffset",
+                    L.T("Vertical Offset (Screen)", "头顶垂直偏移（屏幕像素）"),
+                    $"{screenOffset:0} px",
+                    ref screenOffset, -60f, 240f,
+                    L.T("0 px = Nameplate base; ~50-60 px = just above Name + Title (zoom-invariant).",
+                        "0 px 为角色名牌底部；约 50~60 px 位于角色名牌/称号正上方，不受镜头缩放影响。"));
+                if (r.Changed) cfg.OverheadLyricsScreenOffsetY = screenOffset;
+                if (r.Deactivated) cfg.Save();
+            }
+            else
+            {
+                var sideX = Math.Clamp(cfg.OverheadLyricsSideOffsetX, 20f, 320f);
+                var rx = UiWidgets.LabeledSlimSlider(theme, "overheadSideX",
+                                                     L.T("Horizontal Spacing", "身体左右间距"),
+                                                     $"{sideX:0} px", ref sideX, 20f, 320f);
+                if (rx.Changed) cfg.OverheadLyricsSideOffsetX = sideX;
+                if (rx.Deactivated) cfg.Save();
+
+                var sideY = Math.Clamp(cfg.OverheadLyricsSideOffsetY, -180f, 180f);
+                var ry = UiWidgets.LabeledSlimSlider(theme, "overheadSideY",
+                                                     L.T("Vertical Offset", "垂直上下微调"),
+                                                     $"{sideY:0} px", ref sideY, -180f, 180f);
+                if (ry.Changed) cfg.OverheadLyricsSideOffsetY = sideY;
+                if (ry.Deactivated) cfg.Save();
+            }
+
+            var fontScale = Math.Clamp(cfg.OverheadLyricsFontScale, 0.8f, 2.0f);
+            var rf = UiWidgets.LabeledSlimSlider(theme, "overheadFontScale",
+                                                 L.T("Font Scale", "字体大小倍率"),
+                                                 $"{fontScale:0.00}x", ref fontScale, 0.8f, 2.0f);
+            if (rf.Changed) cfg.OverheadLyricsFontScale = fontScale;
+            if (rf.Deactivated) cfg.Save();
+
+            var opacity = Math.Clamp(cfg.OverheadLyricsOpacity, 0.3f, 1.0f);
+            var ro = UiWidgets.LabeledSlimSlider(theme, "overheadOpacity",
+                                                 L.T("Lyrics Opacity", "歌词不透明度"),
+                                                 $"{opacity * 100f:0}%", ref opacity, 0.3f, 1.0f);
+            if (ro.Changed) cfg.OverheadLyricsOpacity = opacity;
+            if (ro.Deactivated) cfg.Save();
+
+            var maxDist = Math.Clamp(cfg.OverheadLyricsMaxDistance, 10f, 80f);
+            var rd = UiWidgets.LabeledSlimSlider(theme, "overheadDist",
+                                                 L.T("Max Visible Distance", "最大可见距离"),
+                                                 $"{maxDist:0} m", ref maxDist, 10f, 80f);
+            if (rd.Changed) cfg.OverheadLyricsMaxDistance = maxDist;
+            if (rd.Deactivated) cfg.Save();
+        }
     }
 
-    private void DrawLiveProxySection()
+    private void DrawLyricLivePreview(Configuration cfg)
     {
-        UiUtil.SectionHeader(theme, L.T("LIVE STREAM PROXY", "实时流网络代理"));
-        ImGui.TextWrapped(L.T(
+        var s = ImGuiHelpers.GlobalScale;
+        var (hiCol, unhiCol, transCol) = OverheadLyricsOverlay.ResolveColors(cfg);
+        var avail = UiWidgets.AvailX();
+        var boxH = cfg.OverheadLyricsShowTranslation ? 66f * s : 46f * s;
+        var min = ImGui.GetCursorScreenPos();
+        var max = min + new Vector2(avail, boxH);
+        ImGui.Dummy(new Vector2(avail, boxH));
+
+        var dl = ImGui.GetWindowDrawList();
+        var round = 9f * s;
+        dl.AddRectFilled(min, max, UiWidgets.Col(theme.CardBgAlt), round);
+        dl.AddRect(min, max, UiWidgets.Col(theme.CardBorder), round);
+
+        var sampleMain = L.T("Sharing the starlit melody together", "星海之下，与你共听此刻旋律");
+        var sampleTrans = L.T("Preview · Karaoke sweep effect", "实时预览 · 逐字卡拉 OK 高亮效果");
+
+        var mainSz = ImGui.CalcTextSize(sampleMain);
+        var transSz = cfg.OverheadLyricsShowTranslation ? ImGui.CalcTextSize(sampleTrans) : Vector2.Zero;
+        var pillW = MathF.Min(avail - (20f * s), MathF.Max(mainSz.X, transSz.X) + (24f * s));
+        var pillH = mainSz.Y + (cfg.OverheadLyricsShowTranslation ? transSz.Y + (4f * s) : 0f) + (12f * s);
+        var pillMin = new Vector2(min.X + ((avail - pillW) * 0.5f), min.Y + ((boxH - pillH) * 0.5f));
+        var pillMax = pillMin + new Vector2(pillW, pillH);
+
+        var op = Math.Clamp(cfg.OverheadLyricsOpacity, 0.3f, 1f);
+        if (cfg.OverheadLyricsShowBackground)
+            dl.AddRectFilled(pillMin, pillMax, UiWidgets.Col(new Vector4(0.05f, 0.06f, 0.09f, 0.68f * op)), 8f * s);
+
+        var mainPos = new Vector2(min.X + ((avail - mainSz.X) * 0.5f), pillMin.Y + (6f * s));
+        if (cfg.OverheadLyricsKaraokeEnabled)
+        {
+            var sweep = ((float)ImGui.GetTime() * 0.35f) % 1f;
+            var splitX = mainPos.X + (mainSz.X * sweep);
+            dl.AddText(mainPos, UiWidgets.Col(new Vector4(unhiCol, op)), sampleMain);
+            dl.PushClipRect(new Vector2(mainPos.X, mainPos.Y - 2f), new Vector2(splitX, mainPos.Y + mainSz.Y + 2f), true);
+            dl.AddText(mainPos, UiWidgets.Col(new Vector4(hiCol, op)), sampleMain);
+            dl.PopClipRect();
+        }
+        else
+        {
+            dl.AddText(mainPos, UiWidgets.Col(new Vector4(hiCol, op)), sampleMain);
+        }
+
+        if (cfg.OverheadLyricsShowTranslation)
+        {
+            var transPos = new Vector2(min.X + ((avail - transSz.X) * 0.5f), mainPos.Y + mainSz.Y + (4f * s));
+            dl.AddText(transPos, UiWidgets.Col(new Vector4(transCol, 0.9f * op)), sampleTrans);
+        }
+    }
+
+    private void DrawLyricColorGrid(Configuration cfg)
+    {
+        var s = ImGuiHelpers.GlobalScale;
+        var presets = new (OverheadLyricColorPreset Preset, string Name)[]
+        {
+            (OverheadLyricColorPreset.WarmGold, L.T("Warm Gold", "暖金暮色")),
+            (OverheadLyricColorPreset.SkyCyan, L.T("Sky Cyan", "晴空青蓝")),
+            (OverheadLyricColorPreset.SakuraPink, L.T("Sakura Pink", "樱花粉")),
+            (OverheadLyricColorPreset.MintGreen, L.T("Mint Green", "薄荷绿")),
+            (OverheadLyricColorPreset.VioletGlow, L.T("Violet Glow", "星夜紫")),
+            (OverheadLyricColorPreset.PureWhite, L.T("Pure White", "纯白对比")),
+            (OverheadLyricColorPreset.Custom, L.T("Custom", "自定义配色")),
+        };
+
+        var avail = UiWidgets.AvailX();
+        const int cols = 2;
+        var gap = 7f * s;
+        var cardW = MathF.Max(100f * s, (avail - (gap * (cols - 1))) / cols);
+        var cardH = 34f * s;
+
+        for (var i = 0; i < presets.Length; i++)
+        {
+            var (preset, name) = presets[i];
+            if (i % cols != 0) ImGui.SameLine(0f, gap);
+
+            var isSel = cfg.OverheadLyricsColorPreset == preset;
+            var min = ImGui.GetCursorScreenPos();
+            var max = min + new Vector2(cardW, cardH);
+
+            if (ImGui.InvisibleButton($"##lyric_col_{i}", new Vector2(cardW, cardH)) && !isSel)
+            {
+                cfg.OverheadLyricsColorPreset = preset;
+                cfg.Save();
+            }
+
+            var hovered = ImGui.IsItemHovered();
+            if (hovered) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+
+            // Resolve preset colors
+            var saved = cfg.OverheadLyricsColorPreset;
+            cfg.OverheadLyricsColorPreset = preset;
+            var (hi, unhi, trans) = OverheadLyricsOverlay.ResolveColors(cfg);
+            cfg.OverheadLyricsColorPreset = saved;
+
+            var dl = ImGui.GetWindowDrawList();
+            var round = 7f * s;
+            dl.AddRectFilled(min, max, UiWidgets.Col(isSel ? UiWidgets.Lerp(theme.CardBgAlt, new Vector4(hi, 1f), 0.14f) : theme.CardBgAlt), round);
+            dl.AddRect(min, max, UiWidgets.Col(isSel ? new Vector4(hi, 0.85f) : hovered ? theme.CardBorderHover : theme.CardBorder),
+                       round, ImDrawFlags.None, isSel ? 1.4f * s : 1f);
+
+            // 3 tiny color dots
+            var cy = min.Y + (cardH * 0.5f);
+            var r = 4.2f * s;
+            var dx = min.X + (12f * s);
+            dl.AddCircleFilled(new Vector2(dx, cy), r, UiWidgets.Col(new Vector4(hi, 1f)), 14);
+            dl.AddCircleFilled(new Vector2(dx + (11f * s), cy), r, UiWidgets.Col(new Vector4(unhi, 1f)), 14);
+            dl.AddCircleFilled(new Vector2(dx + (22f * s), cy), r, UiWidgets.Col(new Vector4(trans, 1f)), 14);
+
+            var txtX = dx + (34f * s);
+            var shown = UiUtil.Ellipsize(name, cardW - (txtX - min.X) - (6f * s));
+            dl.AddText(new Vector2(txtX, cy - (ImGui.GetTextLineHeight() * 0.5f)),
+                       UiWidgets.Col(isSel ? theme.TextPrimary : theme.TextSecondary), shown);
+        }
+    }
+
+    // =========================================================================
+    // Sub-tab 2: Live Stream Proxy
+    // =========================================================================
+
+    private void DrawLiveProxySubTab()
+    {
+        var cfg = plugin.Configuration;
+        var s = ImGuiHelpers.GlobalScale;
+
+        using var card = UiWidgets.BeginCard(theme);
+        UiWidgets.CardTitle(theme, FontAwesomeIcon.NetworkWired, L.T("Live Stream Proxy", "实时流网络代理"));
+        ImGuiHelpers.ScaledDummy(2f);
+
+        ImGui.TextColored(theme.TextMuted, L.T(
             "Applies to both broadcasting (upload) and listening (download) for live streams (e.g. Cloudflare Workers relay).",
             "同时作用于实时流的播主推流与听众收听连接，用于在无法直连 Cloudflare 中继服务器时通过代理稳定传输。"));
 
-        var cfg = plugin.Configuration;
-        var modeLabels = new[]
-        {
-            L.T("Follow System Proxy (Auto-Direct Fallback)", "跟随系统代理（无代理/失效时自动直连）"),
-            L.T("Custom Proxy (HTTP / SOCKS5)", "自定义代理（HTTP / SOCKS5）"),
-            L.T("Direct (No Proxy)", "直连（不使用代理）"),
-        };
+        ImGuiHelpers.ScaledDummy(4f);
 
-        var modeIdx = (int)cfg.LiveProxyMode;
-        ImGui.SetNextItemWidth(340f * ImGuiHelpers.GlobalScale);
-        if (ImGui.Combo($"{L.T("Proxy Mode", "代理模式")}##liveProxyMode", ref modeIdx, modeLabels, modeLabels.Length))
+        string[] modeLabels =
+        [
+            L.T("System (Auto-Direct)", "系统代理·自动回退"),
+            L.T("Custom Proxy", "自定义代理"),
+            L.T("Direct", "直接连接"),
+        ];
+        var picked = UiWidgets.SegmentedControl(theme, "proxy_mode_seg", modeLabels, (int)cfg.LiveProxyMode, height: 28f * s);
+        if (picked >= 0)
         {
-            cfg.LiveProxyMode = (LiveProxyMode)modeIdx;
+            cfg.LiveProxyMode = (LiveProxyMode)picked;
             cfg.Save();
             plugin.ApplyLiveProxy();
             proxyTestResult = null;
@@ -380,12 +519,12 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
 
         if (cfg.LiveProxyMode == LiveProxyMode.Custom)
         {
+            ImGuiHelpers.ScaledDummy(4f);
             var proxyUrl = cfg.LiveProxyUrl ?? "";
-            ImGui.SetNextItemWidth(340f * ImGuiHelpers.GlobalScale);
-            if (ImGui.InputTextWithHint(
-                    $"{L.T("Proxy Address", "代理地址")}##liveProxyUrl",
-                    "http://127.0.0.1:7890  /  socks5://127.0.0.1:10808",
-                    ref proxyUrl, 256))
+            ImGui.SetNextItemWidth(UiWidgets.AvailX());
+            if (ImGui.InputTextWithHint("##liveProxyUrl",
+                                        "http://127.0.0.1:7890  /  socks5://127.0.0.1:10808",
+                                        ref proxyUrl, 256))
             {
                 cfg.LiveProxyUrl = proxyUrl;
                 cfg.Save();
@@ -395,16 +534,17 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
                 !LiveProxyHelper.TryNormalizeProxyUrl(cfg.LiveProxyUrl, out _, out var err) &&
                 err is not null)
             {
-                ImGui.TextColored(new Vector4(0.95f, 0.35f, 0.35f, 1f), err);
+                ImGui.TextColored(theme.Danger, err);
             }
             else
             {
-                ImGui.TextDisabled(L.T(
+                ImGui.TextColored(theme.TextMuted, L.T(
                     "Common local ports: Clash 7890 / 7897, v2rayN 10808 (socks5) / 10809 (http).",
                     "常见本地端口：Clash 为 7890 / 7897，v2rayN 为 10808 (socks5) / 10809 (http)。"));
             }
 
-            var halfW = 165f * ImGuiHelpers.GlobalScale;
+            var sp = ImGui.GetStyle().ItemSpacing.X;
+            var halfW = MathF.Max(80f * s, (UiWidgets.AvailX() - sp) * 0.5f);
             var user = cfg.LiveProxyUsername ?? "";
             ImGui.SetNextItemWidth(halfW);
             if (ImGui.InputTextWithHint("##liveProxyUser", L.T("Username (optional)", "用户名（可选）"), ref user, 128))
@@ -424,16 +564,21 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
             }
         }
 
-        if (ImGui.Button($"{L.T("Apply Proxy", "应用代理")}##applyLiveProxy"))
+        ImGuiHelpers.ScaledDummy(5f);
+
+        if (UiWidgets.AccentButton(theme, "apply_proxy", L.T("Apply Proxy", "应用代理"), theme.Accent,
+                                   FontAwesomeIcon.Check, filled: true))
         {
             cfg.Save();
             plugin.ApplyLiveProxy();
         }
 
-        ImGui.SameLine();
+        ImGui.SameLine(0f, 8f * s);
         using (ImRaii.Disabled(proxyTesting))
         {
-            if (ImGui.Button($"{L.T(proxyTesting ? "Testing..." : "Test Connection", proxyTesting ? "测试中..." : "测试连通性")}##testLiveProxy"))
+            if (UiWidgets.AccentButton(theme, "test_proxy",
+                                       proxyTesting ? L.T("Testing...", "测试中...") : L.T("Test Connection", "测试连通性"),
+                                       theme.Info, FontAwesomeIcon.Bolt, filled: false))
             {
                 cfg.Save();
                 plugin.ApplyLiveProxy();
@@ -443,10 +588,112 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
 
         if (!string.IsNullOrWhiteSpace(proxyTestResult))
         {
-            var col = proxyTestOk
-                          ? new Vector4(0.3f, 0.85f, 0.45f, 1f)
-                          : new Vector4(0.95f, 0.35f, 0.35f, 1f);
-            ImGui.TextColored(col, proxyTestResult);
+            ImGuiHelpers.ScaledDummy(4f);
+            UiWidgets.StatusPill(theme,
+                                 proxyTestOk ? L.T("Connected", "连接正常") : L.T("Failed", "连接失败"),
+                                 proxyTestOk ? theme.Success : theme.Danger);
+            ImGuiHelpers.ScaledDummy(2f);
+            ImGui.TextColored(proxyTestOk ? theme.Success : theme.Danger, proxyTestResult);
+        }
+    }
+
+    // =========================================================================
+    // Sub-tab 3: Advanced & SCD Converter
+    // =========================================================================
+
+    private void DrawAdvancedToolsSubTab()
+    {
+        var cfg = plugin.Configuration;
+
+        using (UiWidgets.BeginCard(theme))
+        {
+            UiWidgets.CardTitle(theme, FontAwesomeIcon.Wrench, L.T("Developer & Debug", "调试与诊断"));
+            ImGuiHelpers.ScaledDummy(3f);
+
+            DrawSwitch("debugMode",
+                       L.T("Debug Mode (Show Debug tab & raw stream URL)", "调试模式（显示 Debug 页与原始流地址）"),
+                       cfg.DebugMode,
+                       v => cfg.DebugMode = v);
+        }
+
+        using (UiWidgets.BeginCard(theme))
+        {
+            UiWidgets.CardTitle(theme, FontAwesomeIcon.FileAudio, L.T("SCD to OGG Converter", "SCD 转 OGG 工具"));
+            ImGuiHelpers.ScaledDummy(2f);
+
+            ImGui.TextColored(theme.TextMuted, L.T(
+                "Extract Ogg audio from all Vorbis SCD files (including subfolders), preserving folder structure and skipping existing files.",
+                "批量将文件夹（含子目录）中的 Vorbis SCD 文件提取为 Ogg 音频，保留原目录结构并自动跳过已存在文件。"));
+
+            ImGuiHelpers.ScaledDummy(4f);
+
+            var running = conversion is { IsCompleted: false };
+            using (ImRaii.Disabled(running))
+            {
+                DrawFolderInput("input", L.T("Input folder", "输入文件夹"), ref inputFolder, path => inputFolder = path);
+                DrawFolderInput("output", L.T("Output folder", "输出文件夹"), ref outputFolder, path => outputFolder = path);
+
+                ImGuiHelpers.ScaledDummy(3f);
+                using (ImRaii.Disabled(string.IsNullOrWhiteSpace(inputFolder) || string.IsNullOrWhiteSpace(outputFolder)))
+                {
+                    if (UiWidgets.AccentButton(theme, "convert_scd", L.T("Convert SCD Files", "开始转换 SCD"),
+                                               theme.Accent, FontAwesomeIcon.Play, filled: true))
+                    {
+                        cancellation?.Dispose();
+                        cancellation = new CancellationTokenSource();
+                        var ct = cancellation.Token;
+                        var input = inputFolder;
+                        var output = outputFolder;
+                        var gameData = Plugin.DataManager.GameData;
+                        Volatile.Write(ref progress, new ScdConversionProgress());
+                        conversion = Task.Run(() => ScdFolderConverter.Convert(input, output,
+                            path => ScdReader.ExtractAudio(path, gameData),
+                            value => Volatile.Write(ref progress, value), ct), ct);
+                    }
+                }
+            }
+
+            if (conversion is null) return;
+            var completed = conversion.IsCompleted;
+            var snapshot = Volatile.Read(ref progress);
+            var status = !completed ? L.T("Converting...", "正在转换...") :
+                         conversion.IsCanceled ? L.T("Cancelled.", "已取消。") :
+                         conversion.IsFaulted ? L.T("Stopped.", "已停止。") :
+                         L.T("Finished.", "转换完成。");
+
+            ImGuiHelpers.ScaledDummy(3f);
+            ImGui.TextColored(theme.TextPrimary, L.T(
+                $"{status} {snapshot.Converted} converted, {snapshot.Skipped} skipped, {snapshot.Failed} failed.",
+                $"{status} 已转换 {snapshot.Converted} 个，跳过 {snapshot.Skipped} 个，失败 {snapshot.Failed} 个。"));
+            if (!completed)
+            {
+                using var disabled = ImRaii.Disabled(cancellation!.IsCancellationRequested);
+                if (UiWidgets.AccentButton(theme, "cancel_scd", L.T("Cancel", "取消转换"), theme.Danger, FontAwesomeIcon.Stop, filled: false))
+                    cancellation.Cancel();
+            }
+            if (snapshot.LastError is { } error)
+                ImGui.TextColored(theme.Danger, L.T($"Last file error: {error}", $"最近文件错误：{error}"));
+            if (conversion.Exception is { } exception)
+                ImGui.TextColored(theme.Danger, L.T($"Conversion error: {exception.GetBaseException().Message}",
+                                                    $"转换出错：{exception.GetBaseException().Message}"));
+        }
+    }
+
+    private void DrawFolderInput(string idKey, string label, ref string folder, Action<string> selected)
+    {
+        var s = ImGuiHelpers.GlobalScale;
+        ImGui.TextColored(theme.TextSecondary, label);
+        var btnW = 76f * s;
+        ImGui.SetNextItemWidth(MathF.Max(100f * s, UiWidgets.AvailX() - btnW - ImGui.GetStyle().ItemSpacing.X));
+        ImGui.InputText($"##scd-{idKey}", ref folder, 4096);
+        ImGui.SameLine();
+        if (UiWidgets.AccentButton(theme, $"scd_browse_{idKey}", L.T("Browse", "浏览"), theme.Accent,
+                                   FontAwesomeIcon.FolderOpen, new Vector2(btnW, ImGui.GetFrameHeight()), filled: false))
+        {
+            fileDialogManager.OpenFolderDialog(L.T($"Select SCD {idKey} folder", $"选择 SCD {label}"), (success, path) =>
+            {
+                if (success) selected(path);
+            });
         }
     }
 
@@ -552,9 +799,9 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
         }, ct);
     }
 
-    private void DrawCheckbox(string label, bool value, System.Action<bool> set)
+    private void DrawSwitch(string id, string label, bool value, Action<bool> set, string? subtitle = null)
     {
-        if (!ImGui.Checkbox(label, ref value)) return;
+        if (!UiWidgets.ToggleSwitch(theme, id, label, ref value, subtitle)) return;
         set(value);
         plugin.Configuration.Save();
     }

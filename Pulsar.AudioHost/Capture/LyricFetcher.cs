@@ -95,6 +95,7 @@ internal sealed partial class LyricFetcher : IDisposable
         string? externalTrackId,
         CancellationToken ct)
     {
+        string? fallbackCoverUrl = null;
         foreach (var provider in providers)
         {
             if (ct.IsCancellationRequested) break;
@@ -110,8 +111,15 @@ internal sealed partial class LyricFetcher : IDisposable
                     "LRCLIB" => await FetchLrcLibAsync(title, artist, durationMs, ct).ConfigureAwait(false),
                     _ => null,
                 };
+                if (!string.IsNullOrWhiteSpace(found?.CoverUrl) && string.IsNullOrWhiteSpace(fallbackCoverUrl))
+                    fallbackCoverUrl = found.CoverUrl;
+
                 if (found is { HasSyncedLines: true })
+                {
+                    if (string.IsNullOrWhiteSpace(found.CoverUrl) && !string.IsNullOrWhiteSpace(fallbackCoverUrl))
+                        found.CoverUrl = fallbackCoverUrl;
                     return found;
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -123,7 +131,9 @@ internal sealed partial class LyricFetcher : IDisposable
             }
         }
 
-        return null;
+        return !string.IsNullOrWhiteSpace(fallbackCoverUrl)
+                   ? new ParsedLyrics([], "CoverOnly") { CoverUrl = fallbackCoverUrl }
+                   : null;
     }
 
     private static string[] GetProviderOrder(string? sourceAppHint, string? externalTrackId)
@@ -146,6 +156,7 @@ internal sealed partial class LyricFetcher : IDisposable
 
         long bestSongId = 0;
         string? bestMid = null;
+        string? bestAlbumMid = null;
         string bestSongName = title;
         int bestScore = int.MinValue;
 
@@ -196,6 +207,7 @@ internal sealed partial class LyricFetcher : IDisposable
                                 bestScore = score;
                                 bestSongId = sid;
                                 bestMid = mid;
+                                bestAlbumMid = item.TryGetProperty("albummid", out var amEl) ? amEl.GetString() : null;
                                 if (!string.IsNullOrWhiteSpace(candTitle)) bestSongName = candTitle;
                             }
                         }
@@ -259,6 +271,10 @@ internal sealed partial class LyricFetcher : IDisposable
             catch { /* ignore */ }
         }
 
+        var coverUrl = !string.IsNullOrWhiteSpace(bestAlbumMid)
+                           ? $"https://y.gtimg.cn/music/photo_new/T002R300x300M000{Uri.EscapeDataString(bestAlbumMid)}.jpg"
+                           : null;
+
         // 3. Try encrypted QRC (word-by-word karaoke) via u.y.qq.com/cgi-bin/musicu.fcg
         if (bestSongId > 0)
         {
@@ -316,11 +332,17 @@ internal sealed partial class LyricFetcher : IDisposable
 
                             var parsedQrc = ParsedLyrics.ParseQrc(qrcContent, transContent, "QQMusic");
                             if (parsedQrc is { HasSyncedLines: true })
+                            {
+                                parsedQrc.CoverUrl = coverUrl;
                                 return parsedQrc;
+                            }
 
                             var parsedLrcFromQrc = ParsedLyrics.Parse(qrcContent, transContent, "QQMusic");
                             if (parsedLrcFromQrc is { HasSyncedLines: true })
+                            {
+                                parsedLrcFromQrc.CoverUrl = coverUrl;
                                 return parsedLrcFromQrc;
+                            }
                         }
                     }
                 }
@@ -333,20 +355,28 @@ internal sealed partial class LyricFetcher : IDisposable
         }
 
         // 4. Fallback to plain LRC via fcg_query_lyric_new.fcg
-        if (string.IsNullOrWhiteSpace(bestMid)) return null;
+        if (string.IsNullOrWhiteSpace(bestMid))
+            return !string.IsNullOrWhiteSpace(coverUrl) ? new ParsedLyrics([], "QQMusic") { CoverUrl = coverUrl } : null;
 
         var lyricUrl = $"https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid={Uri.EscapeDataString(bestMid)}&format=json&nobase64=1";
         using var lyricReq = new HttpRequestMessage(HttpMethod.Get, lyricUrl);
         lyricReq.Headers.Referrer = new Uri("https://y.qq.com/");
         using var lyricRes = await directClient.SendAsync(lyricReq, ct).ConfigureAwait(false);
-        if (!lyricRes.IsSuccessStatusCode) return null;
+        if (!lyricRes.IsSuccessStatusCode)
+            return !string.IsNullOrWhiteSpace(coverUrl) ? new ParsedLyrics([], "QQMusic") { CoverUrl = coverUrl } : null;
 
         var lyricJson = await lyricRes.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         using var lyricDoc = JsonDocument.Parse(lyricJson);
         var lrc = lyricDoc.RootElement.TryGetProperty("lyric", out var lEl) ? lEl.GetString() : null;
         var trans = lyricDoc.RootElement.TryGetProperty("trans", out var tEl) ? tEl.GetString() : null;
 
-        return ParsedLyrics.Parse(lrc, trans, "QQMusic");
+        var parsed = ParsedLyrics.Parse(lrc, trans, "QQMusic");
+        if (parsed is not null)
+        {
+            parsed.CoverUrl = coverUrl;
+            return parsed;
+        }
+        return !string.IsNullOrWhiteSpace(coverUrl) ? new ParsedLyrics([], "QQMusic") { CoverUrl = coverUrl } : null;
     }
 
     private async Task<ParsedLyrics?> FetchNetEaseAsync(string title, string artist, long durationMs, CancellationToken ct)
@@ -367,6 +397,7 @@ internal sealed partial class LyricFetcher : IDisposable
             return null;
 
         long bestId = 0;
+        string? bestCoverUrl = null;
         int bestScore = int.MinValue;
         int minThreshold = string.IsNullOrWhiteSpace(artist) ? 30 : 40;
 
@@ -393,10 +424,14 @@ internal sealed partial class LyricFetcher : IDisposable
             {
                 bestScore = score;
                 bestId = id;
+                bestCoverUrl = ExtractNetEaseCoverUrl(item);
             }
         }
 
         if (bestId == 0) return null;
+
+        if (string.IsNullOrWhiteSpace(bestCoverUrl))
+            bestCoverUrl = await FetchNetEaseDetailCoverAsync(bestId, ct).ConfigureAwait(false);
 
         var lyricUrl = $"https://music.163.com/api/song/lyric?id={bestId}&lv=1&tv=1&yv=1";
         using var lyricReq = new HttpRequestMessage(HttpMethod.Get, lyricUrl);
@@ -433,9 +468,74 @@ internal sealed partial class LyricFetcher : IDisposable
 
         var parsedYrc = ParsedLyrics.ParseYrc(yrc, tlyric, "NetEase");
         if (parsedYrc is { HasSyncedLines: true })
+        {
+            parsedYrc.CoverUrl = bestCoverUrl;
             return parsedYrc;
+        }
 
-        return ParsedLyrics.Parse(lrc, tlyric, "NetEase");
+        var parsedNetEase = ParsedLyrics.Parse(lrc, tlyric, "NetEase");
+        if (parsedNetEase is not null)
+        {
+            parsedNetEase.CoverUrl = bestCoverUrl;
+            return parsedNetEase;
+        }
+
+        return !string.IsNullOrWhiteSpace(bestCoverUrl) ? new ParsedLyrics([], "NetEase") { CoverUrl = bestCoverUrl } : null;
+    }
+
+    private static string? ExtractNetEaseCoverUrl(JsonElement item)
+    {
+        string? raw = null;
+        if (item.TryGetProperty("album", out var alb) && alb.ValueKind == JsonValueKind.Object)
+        {
+            if (alb.TryGetProperty("picUrl", out var p1)) raw = p1.GetString();
+            if (string.IsNullOrWhiteSpace(raw) && alb.TryGetProperty("artist", out var art) && art.TryGetProperty("img1v1Url", out var p2))
+                raw = p2.GetString();
+        }
+        else if (item.TryGetProperty("al", out var al) && al.ValueKind == JsonValueKind.Object && al.TryGetProperty("picUrl", out var p3))
+        {
+            raw = p3.GetString();
+        }
+
+        return NormalizeCoverUrl(raw, isNetEase: true);
+    }
+
+    private async Task<string?> FetchNetEaseDetailCoverAsync(long songId, CancellationToken ct)
+    {
+        try
+        {
+            var detailUrl = $"https://music.163.com/api/song/detail/?ids=[{songId}]";
+            using var req = new HttpRequestMessage(HttpMethod.Get, detailUrl);
+            req.Headers.Referrer = new Uri("https://music.163.com/");
+            using var res = await directClient.SendAsync(req, ct).ConfigureAwait(false);
+            if (!res.IsSuccessStatusCode) return null;
+
+            var json = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("songs", out var songs) &&
+                songs.ValueKind == JsonValueKind.Array &&
+                songs.GetArrayLength() > 0)
+            {
+                return ExtractNetEaseCoverUrl(songs[0]);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { /* ignore */ }
+        return null;
+    }
+
+    private static string? NormalizeCoverUrl(string? raw, bool isNetEase = false)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        raw = raw.Trim();
+        // Skip NetEase's default blank placeholder image
+        if (isNetEase && raw.Contains("5639395138885805", StringComparison.Ordinal)) return null;
+        if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            raw = "https://" + raw["http://".Length..];
+        if (!raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return null;
+        if (isNetEase && !raw.Contains("param=", StringComparison.OrdinalIgnoreCase))
+            raw += raw.Contains('?') ? "&param=300y300" : "?param=300y300";
+        return raw;
     }
 
     private async Task<ParsedLyrics?> FetchLrcLibAsync(string title, string artist, long durationMs, CancellationToken ct)
@@ -503,10 +603,20 @@ internal sealed partial class LyricFetcher : IDisposable
         if (string.IsNullOrWhiteSpace(json)) return null;
 
         using var doc = JsonDocument.Parse(json);
-        if (!doc.RootElement.TryGetProperty("data", out var dataEl) ||
-            !dataEl.TryGetProperty("lrclist", out var listEl) ||
-            listEl.ValueKind != JsonValueKind.Array)
+        if (!doc.RootElement.TryGetProperty("data", out var dataEl))
             return null;
+
+        string? kuwoCover = null;
+        if (dataEl.TryGetProperty("songinfo", out var songInfo) && songInfo.ValueKind == JsonValueKind.Object)
+        {
+            if (songInfo.TryGetProperty("pic", out var picEl)) kuwoCover = NormalizeCoverUrl(picEl.GetString());
+            if (string.IsNullOrWhiteSpace(kuwoCover) && songInfo.TryGetProperty("albumpic", out var apEl))
+                kuwoCover = NormalizeCoverUrl(apEl.GetString());
+        }
+
+        if (!dataEl.TryGetProperty("lrclist", out var listEl) ||
+            listEl.ValueKind != JsonValueKind.Array)
+            return !string.IsNullOrWhiteSpace(kuwoCover) ? new ParsedLyrics([], "Kuwo") { CoverUrl = kuwoCover } : null;
 
         var rawLines = new List<(long TimeMs, string Text)>();
         foreach (var item in listEl.EnumerateArray())
@@ -549,7 +659,7 @@ internal sealed partial class LyricFetcher : IDisposable
             lines.Add(new LyricLine(cur.TimeMs, endMs, cur.Text, cur.Translation, null));
         }
 
-        return new ParsedLyrics(lines, "Kuwo");
+        return new ParsedLyrics(lines, "Kuwo") { CoverUrl = kuwoCover };
     }
 
     private HttpClient GetLrcLibClient()

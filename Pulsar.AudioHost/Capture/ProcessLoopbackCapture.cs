@@ -6,7 +6,9 @@ using Serilog;
 namespace Pulsar.AudioHost.Capture;
 
 /// <summary>
-/// Captures 48 kHz 16-bit stereo PCM audio using NAudio 3's built-in WasapiRecorderBuilder:
+/// Captures 48 kHz 32-bit IEEE float stereo PCM audio using NAudio 3's WasapiRecorderBuilder
+/// (matching Windows' native float audio mixer with zero 16-bit quantization loss; falls back to
+/// 16-bit PCM if a driver rejects float):
 /// - When targetProcessId > 0: per-process loopback (ProcessLoopbackMode.IncludeTargetProcessTree)
 /// - When targetProcessId == 0: system-wide default render device loopback
 /// </summary>
@@ -16,7 +18,7 @@ internal sealed class ProcessLoopbackCapture : IDisposable
     public const int TargetChannels = 2;
 
     private readonly int targetProcessId;
-    private readonly Action<ReadOnlySpan<short>> onPcmSamples;
+    private readonly Action<ReadOnlySpan<float>> onPcmSamples;
     private readonly Action<Exception> onError;
 
     private CancellationTokenSource? cts;
@@ -25,7 +27,7 @@ internal sealed class ProcessLoopbackCapture : IDisposable
 
     public ProcessLoopbackCapture(
         int targetProcessId,
-        Action<ReadOnlySpan<short>> onPcmSamples,
+        Action<ReadOnlySpan<float>> onPcmSamples,
         Action<Exception> onError)
     {
         this.targetProcessId = targetProcessId;
@@ -41,23 +43,38 @@ internal sealed class ProcessLoopbackCapture : IDisposable
         workerTask = Task.Run(() => RunAsync(token), token);
     }
 
+    private async Task<WasapiRecorder> BuildRecorderAsync(WaveFormat format)
+    {
+        var builder = new WasapiRecorderBuilder()
+                      .WithBufferLength(100)
+                      .WithFormat(format)
+                      .WithMmcssThreadPriority("Audio");
+
+        if (targetProcessId > 0)
+            builder = builder.WithProcessLoopback((uint)targetProcessId, ProcessLoopbackMode.IncludeTargetProcessTree);
+        else
+            builder = builder.WithLoopbackCapture();
+
+        return await builder.BuildAsync();
+    }
+
     private async Task RunAsync(CancellationToken ct)
     {
         WasapiRecorder? recorder = null;
         try
         {
-            var desiredFormat = new WaveFormat(TargetSampleRate, 16, TargetChannels);
-            var builder = new WasapiRecorderBuilder()
-                          .WithBufferLength(100)
-                          .WithFormat(desiredFormat)
-                          .WithMmcssThreadPriority("Audio");
+            var floatFormat = WaveFormat.CreateIeeeFloatWaveFormat(TargetSampleRate, TargetChannels);
+            try
+            {
+                recorder = await BuildRecorderAsync(floatFormat);
+            }
+            catch (Exception floatEx)
+            {
+                Log.Warning(floatEx, "32-bit float loopback unsupported on this endpoint; falling back to 16-bit PCM");
+                var pcm16Format = new WaveFormat(TargetSampleRate, 16, TargetChannels);
+                recorder = await BuildRecorderAsync(pcm16Format);
+            }
 
-            if (targetProcessId > 0)
-                builder = builder.WithProcessLoopback((uint)targetProcessId, ProcessLoopbackMode.IncludeTargetProcessTree);
-            else
-                builder = builder.WithLoopbackCapture();
-
-            recorder = await builder.BuildAsync();
             var actualFormat = recorder.WaveFormat;
             Log.Information(
                 "Started NAudio WasapiRecorder ({mode}, pid={pid}, format={enc} {rate}Hz {bits}bit {ch}ch)",
@@ -73,7 +90,7 @@ internal sealed class ProcessLoopbackCapture : IDisposable
             long totalCallbacks = 0;
             long nonSilentCallbacks = 0;
             var loggedFirstAudio = false;
-            var floatScratch = Array.Empty<short>();
+            var floatScratch = Array.Empty<float>();
             var callbackLock = new object();
 
             recorder.DataAvailable += (buffer, flags, _, _) =>
@@ -86,36 +103,37 @@ internal sealed class ProcessLoopbackCapture : IDisposable
                 var isSilent = (flags & AudioClientBufferFlags.Silent) != 0;
                 lock (callbackLock)
                 {
-                    if (actualFormat.Encoding == WaveFormatEncoding.Pcm && actualFormat.BitsPerSample == 16)
-                    {
-                        var shorts = MemoryMarshal.Cast<byte, short>(buffer);
-                        if (isSilent)
-                        {
-                            if (floatScratch.Length < shorts.Length) floatScratch = new short[shorts.Length];
-                            Array.Clear(floatScratch, 0, shorts.Length);
-                            onPcmSamples(floatScratch.AsSpan(0, shorts.Length));
-                        }
-                        else
-                        {
-                            CheckNonZero(shorts, ref nonSilentCallbacks, ref loggedFirstAudio, cbCount);
-                            onPcmSamples(shorts);
-                        }
-                    }
-                    else if (actualFormat.Encoding == WaveFormatEncoding.IeeeFloat && actualFormat.BitsPerSample == 32)
+                    if (actualFormat.Encoding == WaveFormatEncoding.IeeeFloat && actualFormat.BitsPerSample == 32)
                     {
                         var floats = MemoryMarshal.Cast<byte, float>(buffer);
-                        if (floatScratch.Length < floats.Length) floatScratch = new short[floats.Length];
                         if (isSilent)
                         {
+                            if (floatScratch.Length < floats.Length) floatScratch = new float[floats.Length];
                             Array.Clear(floatScratch, 0, floats.Length);
+                            onPcmSamples(floatScratch.AsSpan(0, floats.Length));
                         }
                         else
                         {
-                            for (var i = 0; i < floats.Length; i++)
-                                floatScratch[i] = (short)(Math.Clamp(floats[i], -1f, 1f) * short.MaxValue);
+                            CheckNonZero(floats, ref nonSilentCallbacks, ref loggedFirstAudio, cbCount);
+                            onPcmSamples(floats);
+                        }
+                    }
+                    else if (actualFormat.Encoding == WaveFormatEncoding.Pcm && actualFormat.BitsPerSample == 16)
+                    {
+                        var shorts = MemoryMarshal.Cast<byte, short>(buffer);
+                        if (floatScratch.Length < shorts.Length) floatScratch = new float[shorts.Length];
+                        if (isSilent)
+                        {
+                            Array.Clear(floatScratch, 0, shorts.Length);
+                        }
+                        else
+                        {
+                            const float invShort = 1f / 32768f;
+                            for (var i = 0; i < shorts.Length; i++)
+                                floatScratch[i] = shorts[i] * invShort;
                         }
 
-                        var span = floatScratch.AsSpan(0, floats.Length);
+                        var span = floatScratch.AsSpan(0, shorts.Length);
                         if (!isSilent) CheckNonZero(span, ref nonSilentCallbacks, ref loggedFirstAudio, cbCount);
                         onPcmSamples(span);
                     }
@@ -126,7 +144,7 @@ internal sealed class ProcessLoopbackCapture : IDisposable
             recorder.StartRecording();
 
             // Keep the Opus stream alive with 20ms silence frames whenever the target app is paused/silent.
-            var silenceFrame = new short[TargetSampleRate * TargetChannels / 50];
+            var silenceFrame = new float[TargetSampleRate * TargetChannels / 50];
             var diagLogged = false;
             var startTicks = Environment.TickCount64;
 
@@ -206,23 +224,22 @@ internal sealed class ProcessLoopbackCapture : IDisposable
     }
 
     private void CheckNonZero(
-        ReadOnlySpan<short> samples, ref long nonSilentCallbacks, ref bool loggedFirstAudio, long cbCount)
+        ReadOnlySpan<float> samples, ref long nonSilentCallbacks, ref bool loggedFirstAudio, long cbCount)
     {
-        short maxAbs = 0;
+        float maxAbs = 0f;
         for (var i = 0; i < samples.Length; i++)
         {
-            var v = samples[i];
-            var abs = v == short.MinValue ? short.MaxValue : Math.Abs(v);
+            var abs = MathF.Abs(samples[i]);
             if (abs > maxAbs) maxAbs = abs;
         }
 
-        if (maxAbs > 0)
+        if (maxAbs > 0.00001f)
         {
             Interlocked.Increment(ref nonSilentCallbacks);
             if (!loggedFirstAudio)
             {
                 loggedFirstAudio = true;
-                Log.Information("LiveCapture received first audible audio for PID {pid} (callback #{cb}, peak={peak})",
+                Log.Information("LiveCapture received first audible audio for PID {pid} (callback #{cb}, peak={peak:F4})",
                                 targetProcessId, cbCount, maxAbs);
             }
         }

@@ -1,7 +1,6 @@
 using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Colors;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 
@@ -9,7 +8,7 @@ namespace Pulsar.Windows;
 
 /// <summary>
 /// One option in a CardGroup. Accent is used if it's the current selection. Trailing is a right-aligned
-/// label. Note is a short tag drown after the label.
+/// label. Note is a short tag drawn after the label.
 /// </summary>
 internal readonly record struct CardOption(
     string Label,
@@ -20,24 +19,19 @@ internal readonly record struct CardOption(
     string? Note = null);
 
 /// <summary>
-/// Stolen from Lightless, a vertical stack of radio card buttons. I say "stolen" - the author of this
-/// code originally wrote it in Lightless. So, well. I stole my own thing. It's all AGPL, right?
+/// Vertical stack of radio card buttons styled with the active <see cref="UiTheme"/>.
 /// </summary>
 internal static class CardGroup
 {
     /// <summary>Draws the stack. Returns the newly-clicked index, or -1 if nothing changed this frame.</summary>
-    public static int Draw(string id, ReadOnlySpan<CardOption> options, int selectedIndex, float width)
+    public static int Draw(UiTheme theme, string id, ReadOnlySpan<CardOption> options, int selectedIndex, float width)
     {
-        const float padX = 14f, padY = 10f, gap = 6f, rounding = 8f, dotRadius = 6f, dotGap = 10f, labelDescGap = 2f;
+        const float padX = 14f, padY = 10f, gap = 7f, rounding = 9f, dotRadius = 5f, dotGap = 10f, labelDescGap = 3f;
 
         var scale = ImGuiHelpers.GlobalScale;
-        var alpha = ImGui.GetStyle().Alpha;
         var drawList = ImGui.GetWindowDrawList();
         var startX = ImGui.GetCursorPosX();
         var result = -1;
-
-        var win = ImGui.GetStyle().Colors[(int)ImGuiCol.WindowBg];
-        var baseBg = new Vector4(win.X + 0.04f, win.Y + 0.04f, win.Z + 0.04f, 0.97f);
 
         using var idScope = ImRaii.PushId(id);
 
@@ -49,7 +43,6 @@ internal static class CardGroup
             var opt = options[i];
             var selected = i == selectedIndex;
 
-            // I love ImGui. It's the best.
             var pX = padX * scale;
             var pY = padY * scale;
             var dotR = dotRadius * scale;
@@ -71,58 +64,69 @@ internal static class CardGroup
                 result = i;
 
             var hovered = ImGui.IsItemHovered();
+            if (hovered) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
             if (hovered && opt.Tooltip is { Length: > 0 } tip)
                 ImGui.SetTooltip(tip);
 
+            var hovT = UiWidgets.Smooth($"cg_hov_{id}_{i}", hovered ? 1f : 0f, 16f);
             var min = ImGui.GetItemRectMin();
             var max = ImGui.GetItemRectMax();
             var afterCursor = ImGui.GetCursorPos();
-            var textAlpha = selected ? 1f : 0.7f;
             var round = rounding * scale;
 
-            drawList.AddRectFilled(min, max, ImGui.GetColorU32(A(baseBg, alpha)), round);
+            // Surface
+            var bg = selected
+                         ? UiWidgets.Lerp(theme.CardBgAlt, opt.Accent, 0.11f)
+                         : UiWidgets.Lerp(theme.CardBgAlt, theme.ControlHover, 0.35f * hovT);
+            drawList.AddRectFilled(min, max, UiWidgets.Col(bg), round);
+
+            // Subtle left accent indicator bar when selected
             if (selected)
-                drawList.AddRectFilled(min, max, ImGui.GetColorU32(A(opt.Accent with { W = 0.10f }, alpha)), round);
-            if (hovered)
-                drawList.AddRectFilled(min, max, ImGui.GetColorU32(A(new Vector4(1f, 1f, 1f, 0.05f), alpha)), round);
+            {
+                drawList.AddRectFilled(
+                    new Vector2(min.X + (3f * scale), min.Y + (9f * scale)),
+                    new Vector2(min.X + (6f * scale), max.Y - (9f * scale)),
+                    UiWidgets.Col(opt.Accent),
+                    2f * scale);
+            }
 
             var border = selected
-                             ? opt.Accent with { W = hovered ? 0.90f : 0.65f }
-                             : new Vector4(0.5f, 0.5f, 0.5f, hovered ? 0.35f : 0.15f);
-            drawList.AddRect(min, max, ImGui.GetColorU32(A(border, alpha)), round, ImDrawFlags.None, 1f * scale);
+                             ? opt.Accent with { W = 0.65f + (0.25f * hovT) }
+                             : UiWidgets.Lerp(theme.CardBorder, theme.CardBorderHover, hovT);
+            drawList.AddRect(min, max, UiWidgets.Col(border), round, ImDrawFlags.None, selected ? 1.25f * scale : 1f);
 
             var dotCenter = new Vector2(min.X + pX + dotR, min.Y + pY + (lineH * 0.5f));
             if (selected)
-                drawList.AddCircleFilled(dotCenter, dotR, ImGui.GetColorU32(A(opt.Accent with { W = 0.9f }, alpha)));
+            {
+                drawList.AddCircleFilled(dotCenter, dotR + (2.5f * scale), UiWidgets.Col(opt.Accent with { W = 0.22f }), 16);
+                drawList.AddCircleFilled(dotCenter, dotR, UiWidgets.Col(opt.Accent), 16);
+            }
             else
-                drawList.AddCircle(dotCenter, dotR,
-                                   ImGui.GetColorU32(A(new Vector4(0.5f, 0.5f, 0.5f, 0.6f * textAlpha), alpha)), 0,
-                                   1.5f * scale);
+            {
+                drawList.AddCircle(dotCenter, dotR, UiWidgets.Col(theme.TextMuted with { W = 0.55f + (0.25f * hovT) }), 16, 1.5f * scale);
+            }
 
             var labelPos = new Vector2(min.X + pX + textStartX, min.Y + pY);
-            drawList.AddText(labelPos, ImGui.GetColorU32(A(ImGuiColors.DalamudWhite with { W = 0.95f * textAlpha }, alpha)),
-                             label);
+            drawList.AddText(labelPos, UiWidgets.Col(selected ? theme.TextPrimary : theme.TextSecondary), label);
+
             if (note.Length > 0)
             {
                 var notePos = new Vector2(labelPos.X + ImGui.CalcTextSize(label).X + (gap * scale), labelPos.Y);
-                drawList.AddText(notePos, ImGui.GetColorU32(A(opt.Accent with { W = 0.95f }, alpha)), note);
+                drawList.AddText(notePos, UiWidgets.Col(opt.Accent), note);
             }
 
             if (trailingW > 0f)
             {
                 var trailPos = new Vector2(max.X - pX - trailingW, labelPos.Y);
-                drawList.AddText(trailPos, ImGui.GetColorU32(A(new Vector4(0.7f, 0.7f, 0.7f, 0.9f * textAlpha), alpha)),
-                                 trailing);
+                drawList.AddText(trailPos, UiWidgets.Col(selected ? theme.TextSecondary : theme.TextMuted), trailing);
             }
 
             var descPos = new Vector2(labelPos.X, labelPos.Y + lineH + (labelDescGap * scale));
-            drawList.AddText(descPos, ImGui.GetColorU32(A(new Vector4(0.7f, 0.7f, 0.7f, 0.9f * textAlpha), alpha)), desc);
+            drawList.AddText(descPos, UiWidgets.Col(selected ? theme.TextSecondary : theme.TextMuted), desc);
 
             ImGui.SetCursorPos(afterCursor);
         }
 
         return result;
     }
-
-    private static Vector4 A(Vector4 color, float alpha) => color with { W = color.W * alpha };
 }

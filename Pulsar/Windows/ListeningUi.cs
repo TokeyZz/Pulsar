@@ -44,7 +44,7 @@ internal static class ListeningUi
         var activeName = active is { } a0 ? a0.NameOrFallback : notPlayingLabel;
 
         var muteWidth = ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.X;
-        var avail = ImGui.GetContentRegionAvail().X;
+        var avail = UiWidgets.AvailX();
         var maxCol = avail - (64f * scale) - muteWidth;
         var col = MathF.Max(ImGui.CalcTextSize(masterLabel).X, ImGui.CalcTextSize(activeName).X) + (12f * scale);
         col = MathF.Min(col, MathF.Max(60f * scale, maxCol));

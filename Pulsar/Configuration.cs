@@ -24,6 +24,25 @@ public enum BroadcastBarMode
     Never,
 }
 
+public enum UiThemePreset
+{
+    ObsidianJade = 0,
+    NoirGold = 1,
+    MidnightCyan = 2,
+    VelvetSakura = 3,
+    NebulaViolet = 4,
+    StudioMono = 5,
+    FollowDalamud = 6,
+}
+
+public enum ControlBarStyle
+{
+    SleekPill = 0,
+    MiniPlayer = 1,
+    UltraCompact = 2,
+    AccentGlow = 3,
+}
+
 public enum OverheadLyricColorPreset
 {
     WarmGold = 0,
@@ -49,6 +68,8 @@ public class Configuration : IPluginConfiguration
     public int Version { get; set; } = 0;
 
     public UiLanguage Language { get; set; } = UiLanguage.Auto;
+    public UiThemePreset UiTheme { get; set; } = UiThemePreset.ObsidianJade;
+    public ControlBarStyle ControlBarStyle { get; set; } = ControlBarStyle.SleekPill;
 
     public bool DebugMode { get; set; } = false;
     public bool DebugLoopbackEnabled { get; set; } = false;
@@ -114,7 +135,8 @@ public class Configuration : IPluginConfiguration
     public string LiveRoomKey { get; set; } = "";
     public string LiveDirectPublicUrl { get; set; } = "";
     public int LiveDirectListenPort { get; set; } = 17890;
-    public int LiveBitrateKbps { get; set; } = 128;
+    public int LiveBitrateKbps { get; set; } = 256;
+    public bool LiveAutoGainEnabled { get; set; } = false;
 
     // Outbound live WebSocket proxy (applies to both broadcaster publish and listener subscribe).
     public LiveProxyMode LiveProxyMode { get; set; } = LiveProxyMode.System;
@@ -200,7 +222,8 @@ public class Configuration : IPluginConfiguration
             BuildLiveProxyConfig(),
             LiveLyricsEnabled,
             LiveLyricOffsetMs,
-            RoomSalt: salt);
+            RoomSalt: salt,
+            EnableAutoGain: LiveAutoGainEnabled);
     }
 
     // The below exists just to make saving less cumbersome

@@ -15,8 +15,49 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
 {
     private const float FadeInDurationMs = 180f;
 
-    private string lastRenderedKey = string.Empty;
+    private ulong lastTargetAddr;
+    private long lastLineStartMs;
+    private string lastPrimaryRaw = string.Empty;
+    private string lastTransRaw = string.Empty;
     private long lastChangeTickMs;
+
+    private readonly record struct WordTimingEntry(long StartMs, long DurMs, int CharLen);
+    private static string? cachedWordTimingsRaw;
+    private static WordTimingEntry[] cachedWordTimings = [];
+
+    private sealed record CachedHorizLine(string Text, float Width, float[] PrefixWidths);
+
+    private sealed class HorizontalLayoutCache
+    {
+        public string PrimaryRaw = string.Empty;
+        public string TransRaw = string.Empty;
+        public float PrimarySize;
+        public float TransSize;
+        public float BaseSize;
+        public float MaxLineWidth;
+        public CachedHorizLine[] PrimaryLines = [];
+        public CachedHorizLine[] TransLines = [];
+        public float MaxTextWidth;
+        public int TotalWrappedChars;
+    }
+
+    private sealed class VerticalLayoutCache
+    {
+        public string PrimaryRaw = string.Empty;
+        public string TransRaw = string.Empty;
+        public OverheadLyricLayout Layout;
+        public float PrimarySize;
+        public float TransSize;
+        public float BaseSize;
+        public int MaxPrimaryPerCol;
+        public int MaxTransPerCol;
+        public List<VerticalColumn> LeftPanelCols = [];
+        public List<VerticalColumn> RightPanelCols = [];
+        public int TotalPrimaryChars;
+    }
+
+    private readonly HorizontalLayoutCache horizCache = new();
+    private readonly VerticalLayoutCache vertCache = new();
 
     private sealed record VerticalColumn(
         string Text,
@@ -28,7 +69,9 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
         float ColWidth,
         float TotalHeight,
         float[] CharOffsetsY,
-        float[] CharHeights);
+        float[] CharHeights,
+        string?[] CharStrings,
+        float[] CharWidths);
 
     public void Draw()
     {
@@ -69,8 +112,9 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
             isIdleTrackHeader = true;
         }
 
+        var maxDist = cfg.OverheadLyricsMaxDistance;
         if (target.Address != localPlayer.Address &&
-            Vector3.Distance(localPlayer.Position, target.Position) > cfg.OverheadLyricsMaxDistance)
+            Vector3.DistanceSquared(localPlayer.Position, target.Position) > maxDist * maxDist)
             return;
 
         var worldAnchor = cfg.OverheadLyricsLayout == OverheadLyricLayout.Overhead
@@ -80,11 +124,17 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
         if (!Plugin.GameGui.WorldToScreen(worldAnchor, out var screenPos))
             return;
 
-        var key = $"{target.Address}|{lyric.LineStartMs}|{primaryRaw}|{transRaw}";
         var nowTick = Environment.TickCount64;
-        if (!string.Equals(key, lastRenderedKey, StringComparison.Ordinal))
+        var targetAddr = (ulong)target.Address;
+        if (targetAddr != lastTargetAddr ||
+            lyric.LineStartMs != lastLineStartMs ||
+            !string.Equals(primaryRaw, lastPrimaryRaw, StringComparison.Ordinal) ||
+            !string.Equals(transRaw, lastTransRaw, StringComparison.Ordinal))
         {
-            lastRenderedKey = key;
+            lastTargetAddr = targetAddr;
+            lastLineStartMs = lyric.LineStartMs;
+            lastPrimaryRaw = primaryRaw;
+            lastTransRaw = transRaw;
             lastChangeTickMs = nowTick;
         }
 
@@ -123,7 +173,7 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
         }
     }
 
-    private static void DrawHorizontalOverhead(
+    private void DrawHorizontalOverhead(
         ImDrawListPtr drawList,
         ImFontPtr font,
         float baseSize,
@@ -140,30 +190,68 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
         float totalAlpha)
     {
         var maxLineWidth = MathF.Round(540f * scale);
-        var primaryLines = WrapToLines(primaryRaw, primarySize, baseSize, maxLineWidth, 2);
-        var transLines = string.IsNullOrEmpty(transRaw)
-            ? []
-            : WrapToLines(transRaw, transSize, baseSize, maxLineWidth, 2);
+        if (!string.Equals(horizCache.PrimaryRaw, primaryRaw, StringComparison.Ordinal) ||
+            !string.Equals(horizCache.TransRaw, transRaw, StringComparison.Ordinal) ||
+            MathF.Abs(horizCache.PrimarySize - primarySize) > 0.05f ||
+            MathF.Abs(horizCache.TransSize - transSize) > 0.05f ||
+            MathF.Abs(horizCache.BaseSize - baseSize) > 0.05f ||
+            MathF.Abs(horizCache.MaxLineWidth - maxLineWidth) > 0.5f)
+        {
+            var pWrapped = WrapToLines(primaryRaw, primarySize, baseSize, maxLineWidth, 2);
+            var tWrapped = string.IsNullOrEmpty(transRaw)
+                ? []
+                : WrapToLines(transRaw, transSize, baseSize, maxLineWidth, 2);
 
-        if (primaryLines.Count == 0) return;
+            var pCached = new CachedHorizLine[pWrapped.Count];
+            var maxW = 0f;
+            var totalChars = 0;
+            for (var i = 0; i < pWrapped.Count; i++)
+            {
+                var line = pWrapped[i];
+                var prefix = new float[line.Length + 1];
+                for (var c = 1; c <= line.Length; c++)
+                    prefix[c] = MeasureWidth(line.AsSpan(0, c), primarySize, baseSize);
+                var w = prefix[line.Length];
+                pCached[i] = new CachedHorizLine(line, w, prefix);
+                if (w > maxW) maxW = w;
+                totalChars += line.Length;
+            }
+
+            var tCached = new CachedHorizLine[tWrapped.Count];
+            for (var i = 0; i < tWrapped.Count; i++)
+            {
+                var line = tWrapped[i];
+                var w = MeasureWidth(line.AsSpan(), transSize, baseSize);
+                tCached[i] = new CachedHorizLine(line, w, []);
+                if (w > maxW) maxW = w;
+            }
+
+            horizCache.PrimaryRaw = primaryRaw;
+            horizCache.TransRaw = transRaw;
+            horizCache.PrimarySize = primarySize;
+            horizCache.TransSize = transSize;
+            horizCache.BaseSize = baseSize;
+            horizCache.MaxLineWidth = maxLineWidth;
+            horizCache.PrimaryLines = pCached;
+            horizCache.TransLines = tCached;
+            horizCache.MaxTextWidth = maxW;
+            horizCache.TotalWrappedChars = totalChars;
+        }
+
+        var primaryLines = horizCache.PrimaryLines;
+        var transLines = horizCache.TransLines;
+        if (primaryLines.Length == 0) return;
 
         var primaryLineH = MathF.Round(primarySize * 1.18f);
         var transLineH = MathF.Round(transSize * 1.18f);
-        var gapBetweenBlocks = transLines.Count > 0 ? MathF.Round(3f * scale) : 0f;
+        var gapBetweenBlocks = transLines.Length > 0 ? MathF.Round(3f * scale) : 0f;
 
-        float maxTextWidth = 0f;
-        int totalWrappedChars = 0;
-        foreach (var l in primaryLines)
-        {
-            maxTextWidth = MathF.Max(maxTextWidth, MeasureWidth(l, primarySize, baseSize));
-            totalWrappedChars += l.Length;
-        }
-        foreach (var l in transLines)
-            maxTextWidth = MathF.Max(maxTextWidth, MeasureWidth(l, transSize, baseSize));
+        var maxTextWidth = horizCache.MaxTextWidth;
+        var totalWrappedChars = horizCache.TotalWrappedChars;
 
-        var totalTextHeight = (primaryLines.Count * primaryLineH) +
+        var totalTextHeight = (primaryLines.Length * primaryLineH) +
                               gapBetweenBlocks +
-                              (transLines.Count * transLineH);
+                              (transLines.Length * transLineH);
 
         var padX = MathF.Round(14f * scale);
         var padY = MathF.Round(7f * scale);
@@ -198,10 +286,11 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
         var curY = boxMin.Y + padY;
         var consumedChars = 0;
 
-        foreach (var l in primaryLines)
+        for (var i = 0; i < primaryLines.Length; i++)
         {
-            var w = MeasureWidth(l, primarySize, baseSize);
-            var pos = new Vector2(MathF.Round(anchorX - (w * 0.5f)), curY);
+            var entry = primaryLines[i];
+            var l = entry.Text;
+            var pos = new Vector2(MathF.Round(anchorX - (entry.Width * 0.5f)), curY);
 
             if (!useKaraoke || highlightCharProgress >= consumedChars + l.Length)
             {
@@ -218,9 +307,9 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
                 var localChars = highlightCharProgress - consumedChars;
                 int whole = Math.Clamp((int)MathF.Floor(localChars), 0, l.Length);
                 float frac = localChars - whole;
-                float wBefore = whole > 0 ? MeasureWidth(l[..whole], primarySize, baseSize) : 0f;
-                float wCur = whole < l.Length ? MeasureWidth(l[whole..(whole + 1)], primarySize, baseSize) : 0f;
-                float clipW = MathF.Round(wBefore + (wCur * frac));
+                float wBefore = entry.PrefixWidths[whole];
+                float wNext = whole < l.Length ? entry.PrefixWidths[whole + 1] : wBefore;
+                float clipW = MathF.Round(wBefore + ((wNext - wBefore) * frac));
 
                 if (clipW > 0f)
                 {
@@ -236,20 +325,20 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
             curY += primaryLineH;
         }
 
-        if (transLines.Count > 0)
+        if (transLines.Length > 0)
         {
             curY += gapBetweenBlocks;
-            foreach (var l in transLines)
+            for (var i = 0; i < transLines.Length; i++)
             {
-                var w = MeasureWidth(l, transSize, baseSize);
-                var pos = new Vector2(MathF.Round(anchorX - (w * 0.5f)), curY);
-                DrawOutlinedText(drawList, font, transSize, pos, transCol, outlineCol, outlineOffset, l);
+                var entry = transLines[i];
+                var pos = new Vector2(MathF.Round(anchorX - (entry.Width * 0.5f)), curY);
+                DrawOutlinedText(drawList, font, transSize, pos, transCol, outlineCol, outlineOffset, entry.Text);
                 curY += transLineH;
             }
         }
     }
 
-    private static void DrawVerticalSides(
+    private void DrawVerticalSides(
         ImDrawListPtr drawList,
         ImFontPtr font,
         float baseSize,
@@ -275,61 +364,87 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
         var maxPrimaryPerCol = Math.Clamp((int)(maxColHeight / MathF.Max(1f, primaryStepY)), 6, 18);
         var maxTransPerCol = Math.Clamp((int)(maxColHeight / MathF.Max(1f, transStepY)), 8, 22);
 
-        var hasTrans = !string.IsNullOrWhiteSpace(transRaw);
-        var preferBalanced = cfg.OverheadLyricsLayout == OverheadLyricLayout.SideBoth && !hasTrans;
-        var primaryTextCols = SplitVerticalColumns(primaryRaw, maxPrimaryPerCol, 2, preferBalanced);
-        if (primaryTextCols.Count == 0) return;
-
-        var transTextCols = hasTrans ? SplitVerticalColumns(transRaw, maxTransPerCol, 2, false) : [];
-
-        var primaryCols = new List<VerticalColumn>(primaryTextCols.Count);
-        var totalPrimaryChars = 0;
-        foreach (var text in primaryTextCols)
+        if (!string.Equals(vertCache.PrimaryRaw, primaryRaw, StringComparison.Ordinal) ||
+            !string.Equals(vertCache.TransRaw, transRaw, StringComparison.Ordinal) ||
+            vertCache.Layout != cfg.OverheadLyricsLayout ||
+            MathF.Abs(vertCache.PrimarySize - primarySize) > 0.05f ||
+            MathF.Abs(vertCache.TransSize - transSize) > 0.05f ||
+            MathF.Abs(vertCache.BaseSize - baseSize) > 0.05f ||
+            vertCache.MaxPrimaryPerCol != maxPrimaryPerCol ||
+            vertCache.MaxTransPerCol != maxTransPerCol)
         {
-            primaryCols.Add(BuildVerticalColumn(text, false, totalPrimaryChars, primarySize, primaryStepY, primarySpaceY, baseSize));
-            totalPrimaryChars += text.Length;
+            var hasTrans = !string.IsNullOrWhiteSpace(transRaw);
+            var preferBalanced = cfg.OverheadLyricsLayout == OverheadLyricLayout.SideBoth && !hasTrans;
+            var primaryTextCols = SplitVerticalColumns(primaryRaw, maxPrimaryPerCol, 2, preferBalanced);
+            var transTextCols = hasTrans ? SplitVerticalColumns(transRaw, maxTransPerCol, 2, false) : [];
+
+            var primaryCols = new List<VerticalColumn>(primaryTextCols.Count);
+            var totalChars = 0;
+            foreach (var text in primaryTextCols)
+            {
+                primaryCols.Add(BuildVerticalColumn(text, false, totalChars, primarySize, primaryStepY, primarySpaceY, baseSize));
+                totalChars += text.Length;
+            }
+
+            var transCols = new List<VerticalColumn>(transTextCols.Count);
+            foreach (var text in transTextCols)
+            {
+                transCols.Add(BuildVerticalColumn(text, true, 0, transSize, transStepY, transSpaceY, baseSize));
+            }
+
+            var leftCols = new List<VerticalColumn>(2);
+            var rightCols = new List<VerticalColumn>(2);
+
+            if (primaryCols.Count > 0)
+            {
+                switch (cfg.OverheadLyricsLayout)
+                {
+                    case OverheadLyricLayout.SideBoth:
+                        if (hasTrans)
+                        {
+                            for (int i = primaryCols.Count - 1; i >= 0; i--) rightCols.Add(primaryCols[i]);
+                            for (int i = transCols.Count - 1; i >= 0; i--) leftCols.Add(transCols[i]);
+                        }
+                        else if (primaryCols.Count >= 2)
+                        {
+                            rightCols.Add(primaryCols[0]);
+                            leftCols.Add(primaryCols[1]);
+                        }
+                        else
+                        {
+                            rightCols.Add(primaryCols[0]);
+                        }
+                        break;
+
+                    case OverheadLyricLayout.SideRight:
+                        for (int i = transCols.Count - 1; i >= 0; i--) rightCols.Add(transCols[i]);
+                        for (int i = primaryCols.Count - 1; i >= 0; i--) rightCols.Add(primaryCols[i]);
+                        break;
+
+                    case OverheadLyricLayout.SideLeft:
+                        for (int i = transCols.Count - 1; i >= 0; i--) leftCols.Add(transCols[i]);
+                        for (int i = primaryCols.Count - 1; i >= 0; i--) leftCols.Add(primaryCols[i]);
+                        break;
+                }
+            }
+
+            vertCache.PrimaryRaw = primaryRaw;
+            vertCache.TransRaw = transRaw;
+            vertCache.Layout = cfg.OverheadLyricsLayout;
+            vertCache.PrimarySize = primarySize;
+            vertCache.TransSize = transSize;
+            vertCache.BaseSize = baseSize;
+            vertCache.MaxPrimaryPerCol = maxPrimaryPerCol;
+            vertCache.MaxTransPerCol = maxTransPerCol;
+            vertCache.LeftPanelCols = leftCols;
+            vertCache.RightPanelCols = rightCols;
+            vertCache.TotalPrimaryChars = totalChars;
         }
 
-        var transCols = new List<VerticalColumn>(transTextCols.Count);
-        foreach (var text in transTextCols)
-        {
-            transCols.Add(BuildVerticalColumn(text, true, 0, transSize, transStepY, transSpaceY, baseSize));
-        }
-
-        // Columns inside each panel are ordered left-to-right for rendering;
-        // traditional vertical reading reads right-to-left, so first logical column goes on the right.
-        var leftPanelCols = new List<VerticalColumn>(2);
-        var rightPanelCols = new List<VerticalColumn>(2);
-
-        switch (cfg.OverheadLyricsLayout)
-        {
-            case OverheadLyricLayout.SideBoth:
-                if (hasTrans)
-                {
-                    for (int i = primaryCols.Count - 1; i >= 0; i--) rightPanelCols.Add(primaryCols[i]);
-                    for (int i = transCols.Count - 1; i >= 0; i--) leftPanelCols.Add(transCols[i]);
-                }
-                else if (primaryCols.Count >= 2)
-                {
-                    rightPanelCols.Add(primaryCols[0]);
-                    leftPanelCols.Add(primaryCols[1]);
-                }
-                else
-                {
-                    rightPanelCols.Add(primaryCols[0]);
-                }
-                break;
-
-            case OverheadLyricLayout.SideRight:
-                for (int i = transCols.Count - 1; i >= 0; i--) rightPanelCols.Add(transCols[i]);
-                for (int i = primaryCols.Count - 1; i >= 0; i--) rightPanelCols.Add(primaryCols[i]);
-                break;
-
-            case OverheadLyricLayout.SideLeft:
-                for (int i = transCols.Count - 1; i >= 0; i--) leftPanelCols.Add(transCols[i]);
-                for (int i = primaryCols.Count - 1; i >= 0; i--) leftPanelCols.Add(primaryCols[i]);
-                break;
-        }
+        var leftPanelCols = vertCache.LeftPanelCols;
+        var rightPanelCols = vertCache.RightPanelCols;
+        var totalPrimaryChars = vertCache.TotalPrimaryChars;
+        if (leftPanelCols.Count == 0 && rightPanelCols.Count == 0) return;
 
         var (hiRgb, unhiRgb, transRgb) = ResolveColors(cfg);
         var outlineCol = ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.88f * totalAlpha));
@@ -347,7 +462,7 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
 
         if (rightPanelCols.Count > 0)
         {
-            DrawVerticalPanel(drawList, font, baseSize, scale, rightPanelCols,
+            DrawVerticalPanel(drawList, font, scale, rightPanelCols,
                               anchorX: centerX + sideGap, centerY: centerY, alignLeftEdge: true,
                               cfg.OverheadLyricsShowBackground, totalAlpha,
                               useKaraoke, highlightCharProgress,
@@ -356,7 +471,7 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
 
         if (leftPanelCols.Count > 0)
         {
-            DrawVerticalPanel(drawList, font, baseSize, scale, leftPanelCols,
+            DrawVerticalPanel(drawList, font, scale, leftPanelCols,
                               anchorX: centerX - sideGap, centerY: centerY, alignLeftEdge: false,
                               cfg.OverheadLyricsShowBackground, totalAlpha,
                               useKaraoke, highlightCharProgress,
@@ -367,7 +482,6 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
     private static void DrawVerticalPanel(
         ImDrawListPtr drawList,
         ImFontPtr font,
-        float baseSize,
         float scale,
         List<VerticalColumn> columns,
         float anchorX,
@@ -414,25 +528,26 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
         }
 
         var curColX = boxX + padX;
-        foreach (var col in columns)
+        for (var i = 0; i < columns.Count; i++)
         {
+            var col = columns[i];
             var colTopY = MathF.Round(boxY + padY + ((contentH - col.TotalHeight) * 0.5f));
 
             if (col.IsTranslation)
             {
-                DrawVerticalColumnText(drawList, font, baseSize, col, curColX, colTopY, transCol, outlineCol, outlineOffset);
+                DrawVerticalColumnText(drawList, font, col, curColX, colTopY, transCol, outlineCol, outlineOffset);
             }
             else if (!useKaraoke || highlightCharProgress >= col.StartCharIndex + col.Text.Length)
             {
-                DrawVerticalColumnText(drawList, font, baseSize, col, curColX, colTopY, highlightCol, outlineCol, outlineOffset);
+                DrawVerticalColumnText(drawList, font, col, curColX, colTopY, highlightCol, outlineCol, outlineOffset);
             }
             else if (highlightCharProgress <= col.StartCharIndex)
             {
-                DrawVerticalColumnText(drawList, font, baseSize, col, curColX, colTopY, unhighlightCol, outlineCol, outlineOffset);
+                DrawVerticalColumnText(drawList, font, col, curColX, colTopY, unhighlightCol, outlineCol, outlineOffset);
             }
             else
             {
-                DrawVerticalColumnText(drawList, font, baseSize, col, curColX, colTopY, unhighlightCol, outlineCol, outlineOffset);
+                DrawVerticalColumnText(drawList, font, col, curColX, colTopY, unhighlightCol, outlineCol, outlineOffset);
 
                 var localChars = highlightCharProgress - col.StartCharIndex;
                 int whole = Math.Clamp((int)MathF.Floor(localChars), 0, col.Text.Length);
@@ -447,7 +562,7 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
                     var clipMin = new Vector2(curColX - outlineOffset - 1f, colTopY - outlineOffset - 1f);
                     var clipMax = new Vector2(curColX + col.ColWidth + outlineOffset + 1f, MathF.Round(colTopY + clipBottomLocalY));
                     drawList.PushClipRect(clipMin, clipMax, true);
-                    DrawVerticalColumnNoOutline(drawList, font, baseSize, col, curColX, colTopY, highlightCol);
+                    DrawVerticalColumnNoOutline(drawList, font, col, curColX, colTopY, highlightCol);
                     drawList.PopClipRect();
                 }
             }
@@ -459,7 +574,6 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
     private static void DrawVerticalColumnText(
         ImDrawListPtr dl,
         ImFontPtr font,
-        float baseSize,
         VerticalColumn col,
         float colX,
         float colTopY,
@@ -467,13 +581,11 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
         uint outlineCol,
         float outlineOffset)
     {
-        for (int i = 0; i < col.Text.Length; i++)
+        for (int i = 0; i < col.CharStrings.Length; i++)
         {
-            var ch = col.Text[i];
-            if (char.IsWhiteSpace(ch)) continue;
-            var s = col.Text.Substring(i, 1);
-            var charW = MeasureWidth(s, col.FontSize, baseSize);
-            var pos = new Vector2(MathF.Round(colX + ((col.ColWidth - charW) * 0.5f)), MathF.Round(colTopY + col.CharOffsetsY[i]));
+            var s = col.CharStrings[i];
+            if (s is null) continue;
+            var pos = new Vector2(MathF.Round(colX + ((col.ColWidth - col.CharWidths[i]) * 0.5f)), MathF.Round(colTopY + col.CharOffsetsY[i]));
             DrawOutlinedText(dl, font, col.FontSize, pos, textCol, outlineCol, outlineOffset, s);
         }
     }
@@ -481,19 +593,16 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
     private static void DrawVerticalColumnNoOutline(
         ImDrawListPtr dl,
         ImFontPtr font,
-        float baseSize,
         VerticalColumn col,
         float colX,
         float colTopY,
         uint textCol)
     {
-        for (int i = 0; i < col.Text.Length; i++)
+        for (int i = 0; i < col.CharStrings.Length; i++)
         {
-            var ch = col.Text[i];
-            if (char.IsWhiteSpace(ch)) continue;
-            var s = col.Text.Substring(i, 1);
-            var charW = MeasureWidth(s, col.FontSize, baseSize);
-            var pos = new Vector2(MathF.Round(colX + ((col.ColWidth - charW) * 0.5f)), MathF.Round(colTopY + col.CharOffsetsY[i]));
+            var s = col.CharStrings[i];
+            if (s is null) continue;
+            var pos = new Vector2(MathF.Round(colX + ((col.ColWidth - col.CharWidths[i]) * 0.5f)), MathF.Round(colTopY + col.CharOffsetsY[i]));
             dl.AddText(font, col.FontSize, pos, textCol, s);
         }
     }
@@ -509,6 +618,8 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
     {
         var offsetsY = new float[text.Length];
         var heights = new float[text.Length];
+        var charStrings = new string?[text.Length];
+        var charWidths = new float[text.Length];
         float curY = 0f;
         float maxW = fontSize;
 
@@ -521,7 +632,13 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
             curY += h;
 
             if (!isSpace)
-                maxW = MathF.Max(maxW, MeasureWidth(text.Substring(i, 1), fontSize, baseSize));
+            {
+                var s = text.Substring(i, 1);
+                var cw = MeasureWidth(s, fontSize, baseSize);
+                charStrings[i] = s;
+                charWidths[i] = cw;
+                maxW = MathF.Max(maxW, cw);
+            }
         }
 
         return new VerticalColumn(
@@ -534,7 +651,9 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
             MathF.Round(maxW),
             MathF.Round(curY),
             offsetsY,
-            heights);
+            heights,
+            charStrings,
+            charWidths);
     }
 
     private static List<string> SplitVerticalColumns(string text, int maxPerCol, int maxCols, bool preferBalancedSplit)
@@ -659,6 +778,54 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
                 new Vector3(0.749f, 0.851f, 1.00f)),
         };
 
+    /// <summary>
+    /// Computes normalized singing progress [0..1] within the current lyric line using exact WordTimings
+    /// when available, falling back to LineStartMs..LineEndMs. Returns -1 when no timed lyric is active.
+    /// </summary>
+    internal static float ComputeLineProgressNormalized(LiveLyricSnapshot? lyric)
+    {
+        if (lyric is null || string.IsNullOrWhiteSpace(lyric.Line)) return -1f;
+        var raw = lyric.Line.Trim();
+        if (raw.Length == 0) return -1f;
+        if (string.IsNullOrEmpty(lyric.WordTimings) && lyric.LineEndMs <= lyric.LineStartMs)
+            return -1f;
+        var chars = ComputeHighlightCharProgress(lyric, raw.Length, raw.Length);
+        return Math.Clamp(chars / raw.Length, 0f, 1f);
+    }
+
+    private static WordTimingEntry[] GetParsedWordTimings(string raw)
+    {
+        if (string.Equals(raw, cachedWordTimingsRaw, StringComparison.Ordinal))
+            return cachedWordTimings;
+
+        var list = new List<WordTimingEntry>(32);
+        var span = raw.AsSpan();
+        while (span.Length > 0)
+        {
+            var sep = span.IndexOf('|');
+            var entry = sep >= 0 ? span[..sep] : span;
+            span = sep >= 0 ? span[(sep + 1)..] : ReadOnlySpan<char>.Empty;
+
+            var c1 = entry.IndexOf(':');
+            if (c1 <= 0) continue;
+            var rest1 = entry[(c1 + 1)..];
+            var c2 = rest1.IndexOf(':');
+            if (c2 <= 0) continue;
+
+            if (long.TryParse(entry[..c1], out var wStart) &&
+                long.TryParse(rest1[..c2], out var wDur) &&
+                int.TryParse(rest1[(c2 + 1)..], out var wLen))
+            {
+                list.Add(new WordTimingEntry(wStart, wDur, wLen));
+            }
+        }
+
+        var parsed = list.ToArray();
+        cachedWordTimingsRaw = raw;
+        cachedWordTimings = parsed;
+        return parsed;
+    }
+
     private static float ComputeHighlightCharProgress(LiveLyricSnapshot lyric, int rawCharLen, int wrappedCharLen)
     {
         if (wrappedCharLen <= 0) return 0f;
@@ -672,36 +839,22 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
             if (relMs <= 0) return 0f;
 
             float chars = 0f;
-            var span = lyric.WordTimings.AsSpan();
-            while (span.Length > 0)
+            var entries = GetParsedWordTimings(lyric.WordTimings);
+            for (var i = 0; i < entries.Length; i++)
             {
-                var sep = span.IndexOf('|');
-                var entry = sep >= 0 ? span[..sep] : span;
-                span = sep >= 0 ? span[(sep + 1)..] : ReadOnlySpan<char>.Empty;
-
-                var c1 = entry.IndexOf(':');
-                if (c1 <= 0) continue;
-                var rest1 = entry[(c1 + 1)..];
-                var c2 = rest1.IndexOf(':');
-                if (c2 <= 0) continue;
-
-                if (long.TryParse(entry[..c1], out var wStart) &&
-                    long.TryParse(rest1[..c2], out var wDur) &&
-                    int.TryParse(rest1[(c2 + 1)..], out var wLen))
+                var e = entries[i];
+                if (relMs >= e.StartMs + e.DurMs)
                 {
-                    if (relMs >= wStart + wDur)
-                    {
-                        chars += wLen;
-                    }
-                    else if (relMs > wStart)
-                    {
-                        chars += wLen * Math.Clamp((float)(relMs - wStart) / Math.Max(1f, wDur), 0f, 1f);
-                        break;
-                    }
-                    else
-                    {
-                        break;
-                    }
+                    chars += e.CharLen;
+                }
+                else if (relMs > e.StartMs)
+                {
+                    chars += e.CharLen * Math.Clamp((float)(relMs - e.StartMs) / Math.Max(1f, e.DurMs), 0f, 1f);
+                    break;
+                }
+                else
+                {
+                    break;
                 }
             }
 
@@ -771,6 +924,9 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
     }
 
     private static float MeasureWidth(string text, float fontSize, float baseSize) =>
+        ImGui.CalcTextSize(text).X * (fontSize / baseSize);
+
+    private static float MeasureWidth(ReadOnlySpan<char> text, float fontSize, float baseSize) =>
         ImGui.CalcTextSize(text).X * (fontSize / baseSize);
 
     private static List<string> WrapToLines(string text, float fontSize, float baseSize, float maxWidth, int maxLines)

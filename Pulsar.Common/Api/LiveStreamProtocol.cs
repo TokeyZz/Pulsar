@@ -90,6 +90,59 @@ public static class LiveStreamProtocol
         return buf;
     }
 
+    public static string SanitizeUrlForLog(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return string.Empty;
+        var cut = url.IndexOfAny(['?', '#']);
+        var clean = cut >= 0 ? url[..cut] + "?..." : url;
+        var schemeEnd = clean.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd >= 0)
+        {
+            var authStart = schemeEnd + 3;
+            var slash = clean.IndexOf('/', authStart);
+            var at = clean.IndexOf('@', authStart);
+            if (at >= 0 && (slash < 0 || at < slash))
+                clean = string.Concat(clean.AsSpan(0, authStart), "***@", clean.AsSpan(at + 1));
+        }
+        return clean;
+    }
+
+    public static bool TryDecodeAudioBatch(
+        ReadOnlySpan<byte> data,
+        out uint sequence,
+        out int sampleRate,
+        out byte channels,
+        Span<Range> frameRanges,
+        out int frameCount)
+    {
+        sequence = 0;
+        sampleRate = DefaultSampleRate;
+        channels = DefaultChannels;
+        frameCount = 0;
+
+        if (data.Length < HeaderSize || data[0] != PacketTypeAudioBatch) return false;
+
+        sequence = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(2, 4));
+        sampleRate = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(6, 2)) * 100;
+        channels = data[8];
+        int count = data[9];
+        if (sampleRate <= 0 || channels == 0 || count == 0 || count > frameRanges.Length) return false;
+
+        var offset = HeaderSize;
+        for (var i = 0; i < count; i++)
+        {
+            if (offset + 2 > data.Length) return false;
+            int len = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset, 2));
+            offset += 2;
+            if (offset + len > data.Length) return false;
+            frameRanges[i] = new Range(offset, offset + len);
+            offset += len;
+        }
+
+        frameCount = count;
+        return true;
+    }
+
     public static bool TryDecodeAudioBatch(
         ReadOnlySpan<byte> data,
         out uint sequence,

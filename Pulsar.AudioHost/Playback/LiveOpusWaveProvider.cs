@@ -10,16 +10,17 @@ namespace Pulsar.AudioHost.Playback;
 
 /// <summary>
 /// Connects to a Pulsar live WebSocket Opus stream (ws:// or wss://), decodes incoming Opus frames
-/// into 48 kHz 16-bit stereo PCM, and exposes a continuous IWaveProvider with jitter buffering and
-/// automatic drift trimming so listeners stay closely synced to the broadcaster.
+/// directly into 48 kHz 32-bit IEEE float stereo PCM, and exposes a continuous IWaveProvider with
+/// jitter buffering, de-click fade-in on resume/trim, and automatic drift trimming.
 /// </summary>
 internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
 {
     private const int SampleRate = LiveStreamProtocol.DefaultSampleRate;
     private const int Channels = LiveStreamProtocol.DefaultChannels;
     private const int FrameSamplesPerChannel = LiveStreamProtocol.FrameSamplesPerChannel; // 960
-    private const int FrameShorts = FrameSamplesPerChannel * Channels;                    // 1920
-    private const int BytesPerSecond = SampleRate * Channels * sizeof(short);             // 192,000
+    private const int BytesPerSampleFrame = Channels * sizeof(float);                     // 8 bytes (stereo float32)
+    private const int BytesPerSecond = SampleRate * BytesPerSampleFrame;                  // 384,000
+    private const int FadeInFrames = 240;                                                 // 5ms smooth de-click ramp
 
     // Pre-buffer ~160ms before unmuting output to absorb network jitter; trim if backlog exceeds 700ms.
     private const int PrebufferBytes = BytesPerSecond * 160 / 1000;
@@ -34,12 +35,14 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
     private readonly Task receiveTask;
     private readonly object bufferLock = new();
     private readonly object reconnectLock = new();
+    private readonly byte[] discardScratch = new byte[8192];
     private CancellationTokenSource? attemptCts;
 
     private volatile bool prebuffered;
+    private int fadeInRemaining;
     private bool disposed;
 
-    public WaveFormat WaveFormat { get; } = new(SampleRate, 16, Channels);
+    public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels);
 
     public LiveOpusWaveProvider(
         string streamUrl,
@@ -78,6 +81,7 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
                 }
 
                 prebuffered = true;
+                fadeInRemaining = FadeInFrames;
             }
 
             if (jitterBuffer.BufferedBytes == 0)
@@ -91,29 +95,46 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
             if (jitterBuffer.BufferedBytes > MaxBufferedBytes)
             {
                 var toDrop = jitterBuffer.BufferedBytes - TargetAfterTrimBytes;
-                toDrop -= toDrop % (Channels * sizeof(short));
+                toDrop -= toDrop % BytesPerSampleFrame;
                 if (toDrop > 0)
                 {
-                    var discard = new byte[Math.Min(toDrop, 32768)];
                     var remaining = toDrop;
                     while (remaining > 0)
                     {
-                        var chunk = Math.Min(remaining, discard.Length);
-                        var skipped = jitterBuffer.Read(discard.AsSpan(0, chunk));
+                        var chunk = Math.Min(remaining, discardScratch.Length);
+                        var skipped = jitterBuffer.Read(discardScratch.AsSpan(0, chunk));
                         if (skipped <= 0) break;
                         remaining -= skipped;
                     }
+                    fadeInRemaining = FadeInFrames;
                 }
             }
 
-            return jitterBuffer.Read(buffer);
+            var read = jitterBuffer.Read(buffer);
+            if (fadeInRemaining > 0 && read >= BytesPerSampleFrame)
+            {
+                var floats = MemoryMarshal.Cast<byte, float>(buffer[..read]);
+                var frames = floats.Length / Channels;
+                for (var f = 0; f < frames && fadeInRemaining > 0; f++)
+                {
+                    var gain = 1f - ((float)fadeInRemaining / FadeInFrames);
+                    var baseIdx = f * Channels;
+                    for (var ch = 0; ch < Channels; ch++)
+                        floats[baseIdx + ch] *= gain;
+                    fadeInRemaining--;
+                }
+            }
+
+            return read;
         }
     }
 
     private async Task ReceiveLoopAsync(CancellationToken ct)
     {
         var decoder = OpusCodecFactory.CreateDecoder(SampleRate, Channels);
-        var pcmShorts = new short[FrameSamplesPerChannel * Channels * 3]; // up to 60ms frame safety margin
+        var pcmFloats = new float[FrameSamplesPerChannel * Channels * 3]; // up to 60ms frame safety margin
+        var pcmByteScratch = new byte[pcmFloats.Length * sizeof(float)];
+        var frameRanges = new Range[32];
         var recvBuffer = new byte[64 * 1024];
         using var messageStream = new MemoryStream();
         var backoffMs = 1000;
@@ -135,7 +156,7 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
                     new Uri(streamUrl), proxy, TimeSpan.FromSeconds(10), attemptToken);
                 ws = connectedWs;
                 Log.Information("Connected listener WebSocket to {url} via proxy={proxy}",
-                                streamUrl,
+                                LiveStreamProtocol.SanitizeUrlForLog(streamUrl),
                                 usedDirectFallback ? "Direct(fallback)" : LiveProxyHelper.DescribeForLog(proxy));
                 backoffMs = 1000;
 
@@ -162,20 +183,22 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
                             onLyricMetadata?.Invoke(meta);
                         continue;
                     }
-                    if (!LiveStreamProtocol.TryDecodeAudioBatch(span, out _, out _, out _, out var frames))
+                    if (!LiveStreamProtocol.TryDecodeAudioBatch(span, out _, out _, out _, frameRanges, out var frameCount))
                         continue;
 
-                    foreach (var frame in frames)
+                    for (var i = 0; i < frameCount; i++)
                     {
                         try
                         {
-                            var samplesPerCh = decoder.Decode(frame.AsSpan(), pcmShorts.AsSpan(), FrameSamplesPerChannel, false);
+                            var frameSpan = span[frameRanges[i]];
+                            var samplesPerCh = decoder.Decode(frameSpan, pcmFloats.AsSpan(), FrameSamplesPerChannel, false);
                             if (samplesPerCh <= 0) continue;
-                            var byteLen = samplesPerCh * Channels * sizeof(short);
-                            var pcmBytes = MemoryMarshal.AsBytes(pcmShorts.AsSpan(0, samplesPerCh * Channels));
+                            var byteLen = samplesPerCh * BytesPerSampleFrame;
+                            var pcmBytes = MemoryMarshal.AsBytes(pcmFloats.AsSpan(0, samplesPerCh * Channels));
+                            pcmBytes.CopyTo(pcmByteScratch);
                             lock (bufferLock)
                             {
-                                jitterBuffer.AddSamples(pcmBytes.ToArray(), 0, byteLen);
+                                jitterBuffer.AddSamples(pcmByteScratch, 0, byteLen);
                             }
                         }
                         catch (Exception decodeEx)
@@ -197,7 +220,7 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
             catch (Exception ex)
             {
                 Log.Warning(ex, "LiveOpus listener WebSocket error for {url} (proxy={proxy}); reconnecting in {ms}ms",
-                            streamUrl, LiveProxyHelper.DescribeForLog(proxy), backoffMs);
+                            LiveStreamProtocol.SanitizeUrlForLog(streamUrl), LiveProxyHelper.DescribeForLog(proxy), backoffMs);
                 lock (bufferLock)
                 {
                     jitterBuffer.ClearBuffer();
