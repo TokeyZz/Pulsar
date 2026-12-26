@@ -38,6 +38,9 @@ public sealed class Plugin : IAsyncDalamudPlugin
     internal static ITextureProvider TextureProvider { get; private set; } = null!;
 
     [PluginService]
+    internal static IClientState ClientState { get; private set; } = null!;
+
+    [PluginService]
     internal static IGameGui GameGui { get; private set; } = null!;
 
     [PluginService]

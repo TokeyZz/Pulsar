@@ -77,6 +77,7 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
     {
         var cfg = plugin.Configuration;
         if (!cfg.ShowOverheadLyrics) return;
+        if (cfg.HideOverheadLyricsInGpose && Plugin.ClientState?.IsGPosing == true) return;
 
         var localPlayer = Plugin.ObjectTable.LocalPlayer;
         if (localPlayer is null) return;

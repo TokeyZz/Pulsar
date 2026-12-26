@@ -17,7 +17,7 @@ internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
 {
     private BroadcastMode Mode => Plugin.Configuration.BroadcastMode;
 
-    public override bool DrawConditions()
+    protected override bool ShouldShow()
     {
         var mode = Plugin.Configuration.BroadcastBarVisibility;
         if (mode == BroadcastBarMode.Never || Plugin.Broadcast is not { } broadcast) return false;

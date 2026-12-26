@@ -10,11 +10,13 @@ using Pulsar.Broadcast.Beefweb;
 
 namespace Pulsar;
 
+// Saved in config by number: append new values, never renumber.
 public enum ListeningBarMode
 {
-    WhileAnyonePlaying, // a broadcaster is nearby, whether or not you're listening to them
-    WhileListening,
-    Never,
+    WhileAnyonePlaying = 0, // a broadcaster is nearby, whether or not you're listening to them
+    WhileListening = 1,
+    Never = 2,
+    Always = 3,
 }
 
 public enum BroadcastBarMode
@@ -92,6 +94,7 @@ public class Configuration : IPluginConfiguration
     public bool LockControlBars { get; set; } = false;
     public float ControlBarOpacity { get; set; } = 1f;
     public bool ControlBarOpaqueOnHover { get; set; } = false;
+    public bool HideControlBarsInGpose { get; set; } = true;
 
     public bool MuteGameBgmWhileListening { get; set; } = true;
     // Includes private playback through the broadcast tab's local monitor.
@@ -150,6 +153,7 @@ public class Configuration : IPluginConfiguration
     public bool ShowOverheadLyrics { get; set; } = true;
     public bool ShowOwnOverheadLyrics { get; set; } = true;
     public bool OverheadLyricsHideWhenPaused { get; set; } = true;
+    public bool HideOverheadLyricsInGpose { get; set; } = true;
     public bool OverheadLyricsKaraokeEnabled { get; set; } = true;
     public OverheadLyricColorPreset OverheadLyricsColorPreset { get; set; } = OverheadLyricColorPreset.WarmGold;
     public System.Numerics.Vector3 OverheadLyricsHighlightColor { get; set; } = new(1.00f, 0.886f, 0.439f);

@@ -84,6 +84,11 @@ internal abstract class ControlBar : Window
 
     private bool Locked => Plugin.Configuration.LockControlBars;
 
+    public sealed override bool DrawConditions()
+        => !(Plugin.Configuration.HideControlBarsInGpose && Plugin.ClientState?.IsGPosing == true) && ShouldShow();
+
+    protected abstract bool ShouldShow();
+
     protected ControlBarStyle BarStyle =>
         Enum.IsDefined(Plugin.Configuration.ControlBarStyle)
             ? Plugin.Configuration.ControlBarStyle

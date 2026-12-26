@@ -14,8 +14,9 @@ internal sealed class ListeningTab(Plugin plugin, UiTheme theme)
 {
     private static string[] GetBarModeLabels() =>
     [
-        L.T("Nearby", "有人播歌时"),
+        L.T("Nearby", "有人时"),
         L.T("Listening", "收听时"),
+        L.T("Always", "始终"),
         L.T("Never", "隐藏"),
     ];
 
@@ -188,21 +189,20 @@ internal sealed class ListeningTab(Plugin plugin, UiTheme theme)
         ImGuiHelpers.ScaledDummy(4f);
 
         // Compact floating bar visibility selector
-        var barMode = plugin.Configuration.ListeningBarVisibility;
-        if (!Enum.IsDefined(barMode)) barMode = ListeningBarMode.WhileAnyonePlaying;
+        var barIdx = Math.Max(0, Array.IndexOf(ListeningBar.BarModes, plugin.Configuration.ListeningBarVisibility));
         var rowPos = ImGui.GetCursorScreenPos();
         var rowAvail = UiWidgets.AvailX();
         ImGui.SetCursorScreenPos(new Vector2(rowPos.X, rowPos.Y + (3f * s)));
         ImGui.TextColored(theme.TextMuted, L.T("Floating Bar", "悬浮收听条"));
-        var segW = MathF.Min(230f * s, rowAvail * 0.62f);
+        var segW = MathF.Min(260f * s, rowAvail * 0.68f);
         ImGui.SetCursorScreenPos(new Vector2(rowPos.X + rowAvail - segW, rowPos.Y));
-        var barPicked = UiWidgets.SegmentedControl(theme, "listen_barmode", GetBarModeLabels(), (int)barMode,
+        var barPicked = UiWidgets.SegmentedControl(theme, "listen_barmode", GetBarModeLabels(), barIdx,
                                                    width: segW, height: 24f * s, accentOverride: heroAccent);
         ImGui.SetCursorScreenPos(new Vector2(rowPos.X, rowPos.Y + (24f * s)));
         ImGui.Dummy(new Vector2(rowAvail, 0f));
         if (barPicked >= 0)
         {
-            plugin.Configuration.ListeningBarVisibility = (ListeningBarMode)barPicked;
+            plugin.Configuration.ListeningBarVisibility = ListeningBar.BarModes[barPicked];
             plugin.Configuration.Save();
         }
     }

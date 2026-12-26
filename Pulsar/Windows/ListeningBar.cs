@@ -16,12 +16,21 @@ namespace Pulsar.Windows;
 internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
     : ControlBar("Pulsar Listening###pulsar-listening-bar", plugin, theme, MainTab.Listening)
 {
-    public override bool DrawConditions()
+    internal static readonly ListeningBarMode[] BarModes =
+    [
+        ListeningBarMode.WhileAnyonePlaying,
+        ListeningBarMode.WhileListening,
+        ListeningBarMode.Always,
+        ListeningBarMode.Never,
+    ];
+
+    protected override bool ShouldShow()
     {
         if (Plugin.Listening is not { } listening) return false;
         return Plugin.Configuration.ListeningBarVisibility switch
         {
             ListeningBarMode.Never => false,
+            ListeningBarMode.Always => true,
             ListeningBarMode.WhileListening => ListeningUi.ActiveSource(listening.View) is not null,
             _ => listening.View.Count > 0,
         };
@@ -35,10 +44,16 @@ internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
         var sources = listening.View;
         if (ListeningUi.ActiveSource(sources) is not { } source)
         {
-            var nearby = sources.Count == 1
-                             ? L.T($"{sources[0].NameOrFallback} is broadcasting nearby", $"{sources[0].NameOrFallback} 正在附近播歌")
-                             : L.T($"{sources.Count} broadcasters nearby", $"附近有 {sources.Count} 位玩家正在播歌");
-            return new ControlBarModel(nearby, L.T("Hover to choose broadcaster", "悬停切换收听播主"),
+            var nearby = sources.Count switch
+            {
+                0 => L.T("No one nearby is broadcasting", "附近暂时没有人在播歌"),
+                1 => L.T($"{sources[0].NameOrFallback} is broadcasting nearby", $"{sources[0].NameOrFallback} 正在附近播歌"),
+                _ => L.T($"{sources.Count} broadcasters nearby", $"附近有 {sources.Count} 位玩家正在播歌"),
+            };
+            var idleSub = sources.Count == 0
+                              ? L.T("Waiting for nearby broadcasters", "等待附近玩家开播")
+                              : L.T("Hover to choose broadcaster", "悬停切换收听播主");
+            return new ControlBarModel(nearby, idleSub,
                                        null, 0f, false, false, 0f, Theme.Neutral, default);
         }
 

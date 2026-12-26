@@ -114,6 +114,57 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
 
             UiWidgets.SubtleDivider(theme, 4f);
 
+            // Listening & Broadcast bar visibility selectors
+            var availRow = UiWidgets.AvailX();
+            var segW = MathF.Min(260f * s, availRow * 0.64f);
+
+            string[] listenBarLabels =
+            [
+                L.T("Nearby", "有人时"),
+                L.T("Playing", "收听时"),
+                L.T("Always", "始终"),
+                L.T("Never", "隐藏"),
+            ];
+            var listenBarIdx = Math.Max(0, Array.IndexOf(ListeningBar.BarModes, cfg.ListeningBarVisibility));
+            var lRowPos = ImGui.GetCursorScreenPos();
+            ImGui.SetCursorScreenPos(new Vector2(lRowPos.X, lRowPos.Y + (3f * s)));
+            ImGui.TextColored(theme.TextSecondary, L.T("Listening bar", "收听悬浮条"));
+            ImGui.SetCursorScreenPos(new Vector2(lRowPos.X + availRow - segW, lRowPos.Y));
+            var lPicked = UiWidgets.SegmentedControl(theme, "cfg_listen_bar_mode", listenBarLabels, listenBarIdx,
+                                                     width: segW, height: 24f * s);
+            ImGui.SetCursorScreenPos(new Vector2(lRowPos.X, lRowPos.Y + (28f * s)));
+            ImGui.Dummy(new Vector2(availRow, 0f));
+            if (lPicked >= 0)
+            {
+                cfg.ListeningBarVisibility = ListeningBar.BarModes[lPicked];
+                cfg.Save();
+            }
+
+            string[] bcastBarLabels =
+            [
+                L.T("Live", "播歌时"),
+                L.T("Always", "始终"),
+                L.T("Never", "隐藏"),
+            ];
+            var bcastBarMode = Enum.IsDefined(cfg.BroadcastBarVisibility)
+                                   ? cfg.BroadcastBarVisibility
+                                   : BroadcastBarMode.WhileBroadcasting;
+            var bRowPos = ImGui.GetCursorScreenPos();
+            ImGui.SetCursorScreenPos(new Vector2(bRowPos.X, bRowPos.Y + (3f * s)));
+            ImGui.TextColored(theme.TextSecondary, L.T("Broadcast bar", "播歌悬浮条"));
+            ImGui.SetCursorScreenPos(new Vector2(bRowPos.X + availRow - segW, bRowPos.Y));
+            var bPicked = UiWidgets.SegmentedControl(theme, "cfg_bcast_bar_mode", bcastBarLabels, (int)bcastBarMode,
+                                                     width: segW, height: 24f * s);
+            ImGui.SetCursorScreenPos(new Vector2(bRowPos.X, bRowPos.Y + (28f * s)));
+            ImGui.Dummy(new Vector2(availRow, 0f));
+            if (bPicked >= 0)
+            {
+                cfg.BroadcastBarVisibility = (BroadcastBarMode)bPicked;
+                cfg.Save();
+            }
+
+            UiWidgets.SubtleDivider(theme, 4f);
+
             var opacity = Math.Clamp(cfg.ControlBarOpacity, ControlBar.MinOpacity, 1f);
             var opRes = UiWidgets.LabeledSlimSlider(theme, "bar_opacity",
                                                     L.T("Idle Opacity", "静置不透明度"),
@@ -132,6 +183,10 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
                        L.T("Lock bar position & width", "锁定悬浮控制条位置与宽度"),
                        cfg.LockControlBars,
                        v => cfg.LockControlBars = v);
+            DrawSwitch("barHideGpose",
+                       L.T("Hide control bars in GPose", "在集体动作（GPose）中自动隐藏"),
+                       cfg.HideControlBarsInGpose,
+                       v => cfg.HideControlBarsInGpose = v);
         }
 
         // 3. Language & In-Game BGM
@@ -241,6 +296,8 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
                        cfg.ShowOwnOverheadLyrics, v => cfg.ShowOwnOverheadLyrics = v);
             DrawSwitch("overheadHidePaused", L.T("Hide lyrics when song is paused", "歌曲暂停时自动隐藏歌词"),
                        cfg.OverheadLyricsHideWhenPaused, v => cfg.OverheadLyricsHideWhenPaused = v);
+            DrawSwitch("overheadHideGpose", L.T("Hide lyrics in GPose", "在集体动作（GPose）中自动隐藏歌词"),
+                       cfg.HideOverheadLyricsInGpose, v => cfg.HideOverheadLyricsInGpose = v);
             DrawSwitch("overheadKaraoke", L.T("Karaoke per-character sweep highlight", "启用逐字卡拉 OK 扫光高亮"),
                        cfg.OverheadLyricsKaraokeEnabled, v => cfg.OverheadLyricsKaraokeEnabled = v);
             DrawSwitch("overheadTrans", L.T("Show translation line", "显示双行翻译歌词"),
