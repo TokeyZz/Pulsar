@@ -141,7 +141,7 @@ internal static class ListeningUi
         {
             if (playback.Status == ListenerPlaybackStatus.Playing && GetLiveTimeline(playback) is { } tl)
             {
-                var timeStr = $"{UiUtil.FormatTime(TimeSpan.FromMilliseconds(tl.CurrentMs))} / {UiUtil.FormatTime(TimeSpan.FromMilliseconds(tl.DurationMs))}";
+                var timeStr = UiUtil.FormatTimePairMs(tl.CurrentMs, tl.DurationMs);
                 var stateTag = playback.LiveLyric!.IsPlaying ? L.T("(LIVE)", "(直播)") : L.T("(paused)", "(已暂停)");
                 return $"{timeStr} {stateTag}";
             }
@@ -160,8 +160,10 @@ internal static class ListeningUi
             pos.Total > TimeSpan.Zero &&
             playback.Status is ListenerPlaybackStatus.Playing or ListenerPlaybackStatus.Paused)
         {
-            return $"{UiUtil.FormatTime(pos.Current)} / {UiUtil.FormatTime(pos.Total)}" +
-                   (playback.Status == ListenerPlaybackStatus.Paused ? L.T(" (paused)", " (已暂停)") : "");
+            var pair = UiUtil.FormatTimePair(pos.Current, pos.Total);
+            return playback.Status == ListenerPlaybackStatus.Paused
+                       ? $"{pair}{L.T(" (paused)", " (已暂停)")}"
+                       : pair;
         }
 
         return playback.Status switch

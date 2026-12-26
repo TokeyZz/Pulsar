@@ -13,11 +13,60 @@ internal readonly record struct FaderResult(bool Changed, bool Committed, bool M
 
 internal static class UiUtil
 {
+    // Lazily populated 0..59:59 per-second cache so live timers allocate at most once per second instead of 144x/sec.
+    private static readonly string?[] SecCache = new string?[3600];
+    private static int lastPairCurSec = int.MinValue;
+    private static int lastPairTotSec = int.MinValue;
+    private static string lastPairText = "0:00 / 0:00";
+
     internal static string FormatTime(TimeSpan t)
     {
-        var sign = t < TimeSpan.Zero ? "-" : "";
-        if (t < TimeSpan.Zero) t = t.Negate();
-        return $"{sign}{(int)t.TotalMinutes}:{t.Seconds:D2}";
+        if (t >= TimeSpan.Zero)
+        {
+            var totalSec = (int)t.TotalSeconds;
+            if ((uint)totalSec < (uint)SecCache.Length)
+                return SecCache[totalSec] ??= $"{totalSec / 60}:{totalSec % 60:D2}";
+            return $"{totalSec / 60}:{totalSec % 60:D2}";
+        }
+
+        var neg = t.Negate();
+        return $"-{(int)neg.TotalMinutes}:{neg.Seconds:D2}";
+    }
+
+    internal static string FormatTimeSeconds(int totalSec)
+    {
+        if ((uint)totalSec < (uint)SecCache.Length)
+            return SecCache[totalSec] ??= $"{totalSec / 60}:{totalSec % 60:D2}";
+        if (totalSec < 0)
+        {
+            var abs = -totalSec;
+            return $"-{abs / 60}:{abs % 60:D2}";
+        }
+        return $"{totalSec / 60}:{totalSec % 60:D2}";
+    }
+
+    internal static string FormatTimePair(TimeSpan cur, TimeSpan total)
+    {
+        var curSec = Math.Max(0, (int)cur.TotalSeconds);
+        var totSec = Math.Max(0, (int)total.TotalSeconds);
+        if (curSec == lastPairCurSec && totSec == lastPairTotSec)
+            return lastPairText;
+        lastPairCurSec = curSec;
+        lastPairTotSec = totSec;
+        lastPairText = $"{FormatTimeSeconds(curSec)} / {FormatTimeSeconds(totSec)}";
+        return lastPairText;
+    }
+
+    internal static string FormatTimePairMs(long curMs, long totalMs)
+    {
+        var curSec = (int)Math.Max(0L, curMs / 1000L);
+        var totSec = (int)Math.Max(0L, totalMs / 1000L);
+        if (curSec == lastPairCurSec && totSec == lastPairTotSec)
+            return lastPairText;
+        lastPairCurSec = curSec;
+        lastPairTotSec = totSec;
+        lastPairText = $"{FormatTimeSeconds(curSec)} / {FormatTimeSeconds(totSec)}";
+        return lastPairText;
     }
 
     internal static void IconColored(FontAwesomeIcon icon, Vector4 color)

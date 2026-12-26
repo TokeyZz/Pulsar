@@ -90,6 +90,7 @@ internal sealed class ProcessLoopbackCapture : IDisposable
             long totalCallbacks = 0;
             long nonSilentCallbacks = 0;
             var loggedFirstAudio = false;
+            var diagLogged = false;
             var floatScratch = Array.Empty<float>();
             var callbackLock = new object();
 
@@ -114,7 +115,8 @@ internal sealed class ProcessLoopbackCapture : IDisposable
                         }
                         else
                         {
-                            CheckNonZero(floats, ref nonSilentCallbacks, ref loggedFirstAudio, cbCount);
+                            if (!Volatile.Read(ref diagLogged) || !loggedFirstAudio)
+                                CheckNonZero(floats, ref nonSilentCallbacks, ref loggedFirstAudio, cbCount);
                             onPcmSamples(floats);
                         }
                     }
@@ -134,7 +136,8 @@ internal sealed class ProcessLoopbackCapture : IDisposable
                         }
 
                         var span = floatScratch.AsSpan(0, shorts.Length);
-                        if (!isSilent) CheckNonZero(span, ref nonSilentCallbacks, ref loggedFirstAudio, cbCount);
+                        if (!isSilent && (!Volatile.Read(ref diagLogged) || !loggedFirstAudio))
+                            CheckNonZero(span, ref nonSilentCallbacks, ref loggedFirstAudio, cbCount);
                         onPcmSamples(span);
                     }
                 }
@@ -145,7 +148,6 @@ internal sealed class ProcessLoopbackCapture : IDisposable
 
             // Keep the Opus stream alive with 20ms silence frames whenever the target app is paused/silent.
             var silenceFrame = new float[TargetSampleRate * TargetChannels / 50];
-            var diagLogged = false;
             var startTicks = Environment.TickCount64;
 
             while (!ct.IsCancellationRequested && !stopTcs.Task.IsCompleted)
@@ -170,7 +172,7 @@ internal sealed class ProcessLoopbackCapture : IDisposable
 
                 if (!diagLogged && now - startTicks >= 3000)
                 {
-                    diagLogged = true;
+                    Volatile.Write(ref diagLogged, true);
                     Log.Information(
                         "LiveCapture 3s diagnostic (pid={pid}): callbacks={cb}, nonSilent={nonSilent}",
                         targetProcessId,

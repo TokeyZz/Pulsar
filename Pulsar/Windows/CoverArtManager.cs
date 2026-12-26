@@ -47,8 +47,9 @@ internal sealed class CoverArtManager : IDisposable
 
     private static readonly string AllowedLocalCacheDir = NormalizeDirPrefix(Path.Combine(Path.GetTempPath(), "PulsarCoverCache"));
 
-    private sealed class CacheEntry
+    private sealed class CacheEntry(bool isLocal)
     {
+        public readonly bool IsLocal = isLocal;
         public volatile bool Done;
         public IDalamudTextureWrap? Texture;
         public Vector4? AmbientColor;
@@ -63,6 +64,14 @@ internal sealed class CoverArtManager : IDisposable
     private nuint gdiToken;
     private bool gdiStarted;
     private bool disposed;
+
+    // UI-thread fast-path caches: eliminate per-frame Uri.TryCreate / Path.GetFullPath / dictionary hashing.
+    private string? lastRemoteKey;
+    private CacheEntry? lastRemoteEntry;
+    private string? lastRejectedRemote;
+    private string? lastLocalKey;
+    private CacheEntry? lastLocalEntry;
+    private string? lastRejectedLocal;
 
     public CoverArtManager()
     {
@@ -85,12 +94,27 @@ internal sealed class CoverArtManager : IDisposable
     /// </summary>
     public CoverArtSnapshot GetOrFetchRemote(string? remoteCoverUrl)
     {
-        DrainRetiredTextures();
-        if (disposed) return default;
+        if (!retiredTextures.IsEmpty) DrainRetiredTextures();
+        if (disposed || string.IsNullOrWhiteSpace(remoteCoverUrl)) return default;
+
+        if (TryGetCachedFast(remoteCoverUrl, isLocal: false, out var fastSnap))
+            return fastSnap;
+
+        if (ReferenceEquals(remoteCoverUrl, lastRejectedRemote) ||
+            string.Equals(remoteCoverUrl, lastRejectedRemote, StringComparison.Ordinal))
+            return default;
 
         var remote = NormalizeKey(remoteCoverUrl);
-        if (remote is null || !IsAllowedRemoteUrl(remote, out _))
+        if (remote is null) return default;
+
+        if (TryGetCachedFast(remote, isLocal: false, out fastSnap))
+            return fastSnap;
+
+        if (!IsAllowedRemoteUrl(remote, out _))
+        {
+            lastRejectedRemote = remoteCoverUrl;
             return default;
+        }
 
         return TouchAndEnsure(remote, isLocal: false);
     }
@@ -101,33 +125,94 @@ internal sealed class CoverArtManager : IDisposable
     /// </summary>
     public CoverArtSnapshot GetOrFetch(string? localCoverPath, string? remoteCoverUrl = null)
     {
-        DrainRetiredTextures();
+        if (!retiredTextures.IsEmpty) DrainRetiredTextures();
         if (disposed) return default;
 
-        var local = NormalizeKey(localCoverPath);
-        if (local is not null && !IsAllowedLocalCacheFile(local))
-            local = null;
-
-        var remote = NormalizeKey(remoteCoverUrl);
-        if (remote is not null && !IsAllowedRemoteUrl(remote, out _))
-            remote = null;
-
-        if (local is not null)
+        // 1. Local SMTC cover fast path (0 alloc on cache hit)
+        if (!string.IsNullOrWhiteSpace(localCoverPath))
         {
-            var snap = TouchAndEnsure(local, isLocal: true);
-            if (snap.Texture is not null) return snap;
-            if (remote is not null)
+            if (TryGetCachedFast(localCoverPath, isLocal: true, out var localSnap))
             {
-                var fb = TouchAndEnsure(remote, isLocal: false);
-                if (fb.Texture is not null) return fb;
+                if (localSnap.Texture is not null) return localSnap;
+                if (!string.IsNullOrWhiteSpace(remoteCoverUrl))
+                {
+                    var fb = GetOrFetchRemote(remoteCoverUrl);
+                    if (fb.Texture is not null) return fb;
+                }
+                return localSnap;
             }
-            return snap;
+
+            if (!ReferenceEquals(localCoverPath, lastRejectedLocal) &&
+                !string.Equals(localCoverPath, lastRejectedLocal, StringComparison.Ordinal))
+            {
+                var local = NormalizeKey(localCoverPath);
+                if (local is not null && IsAllowedLocalCacheFile(local))
+                {
+                    var snap = TouchAndEnsure(local, isLocal: true);
+                    if (snap.Texture is not null) return snap;
+                    if (!string.IsNullOrWhiteSpace(remoteCoverUrl))
+                    {
+                        var fb = GetOrFetchRemote(remoteCoverUrl);
+                        if (fb.Texture is not null) return fb;
+                    }
+                    return snap;
+                }
+                lastRejectedLocal = localCoverPath;
+            }
         }
 
-        if (remote is not null)
-            return TouchAndEnsure(remote, isLocal: false);
+        // 2. Fallback to allowlisted remote cover URL
+        if (!string.IsNullOrWhiteSpace(remoteCoverUrl))
+            return GetOrFetchRemote(remoteCoverUrl);
 
         return default;
+    }
+
+    private bool TryGetCachedFast(string key, bool isLocal, out CoverArtSnapshot snapshot)
+    {
+        var now = Environment.TickCount64;
+        if (isLocal)
+        {
+            if (lastLocalEntry is { } le &&
+                (ReferenceEquals(lastLocalKey, key) || string.Equals(lastLocalKey, key, StringComparison.Ordinal)) &&
+                cache.ContainsKey(key))
+            {
+                le.LastUsedTicks = now;
+                snapshot = new CoverArtSnapshot(le.Texture, le.AmbientColor);
+                return true;
+            }
+        }
+        else
+        {
+            if (lastRemoteEntry is { } re &&
+                (ReferenceEquals(lastRemoteKey, key) || string.Equals(lastRemoteKey, key, StringComparison.Ordinal)) &&
+                cache.ContainsKey(key))
+            {
+                re.LastUsedTicks = now;
+                snapshot = new CoverArtSnapshot(re.Texture, re.AmbientColor);
+                return true;
+            }
+        }
+
+        if (cache.TryGetValue(key, out var existing) && existing.IsLocal == isLocal)
+        {
+            existing.LastUsedTicks = now;
+            if (isLocal)
+            {
+                lastLocalKey = key;
+                lastLocalEntry = existing;
+            }
+            else
+            {
+                lastRemoteKey = key;
+                lastRemoteEntry = existing;
+            }
+            snapshot = new CoverArtSnapshot(existing.Texture, existing.AmbientColor);
+            return true;
+        }
+
+        snapshot = default;
+        return false;
     }
 
     private CoverArtSnapshot TouchAndEnsure(string key, bool isLocal)
@@ -135,13 +220,18 @@ internal sealed class CoverArtManager : IDisposable
         var now = Environment.TickCount64;
         if (cache.TryGetValue(key, out var existing))
         {
+            if (existing.IsLocal != isLocal) return default;
             existing.LastUsedTicks = now;
+            if (isLocal) { lastLocalKey = key; lastLocalEntry = existing; }
+            else { lastRemoteKey = key; lastRemoteEntry = existing; }
             return new CoverArtSnapshot(existing.Texture, existing.AmbientColor);
         }
 
-        var entry = new CacheEntry { LastUsedTicks = now };
+        var entry = new CacheEntry(isLocal) { LastUsedTicks = now };
         if (cache.TryAdd(key, entry))
         {
+            if (isLocal) { lastLocalKey = key; lastLocalEntry = entry; }
+            else { lastRemoteKey = key; lastRemoteEntry = entry; }
             TrimCacheIfNeeded();
             _ = LoadEntryAsync(key, isLocal, entry, cts.Token);
         }

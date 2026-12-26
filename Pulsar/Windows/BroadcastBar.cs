@@ -17,6 +17,20 @@ internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
 {
     private BroadcastMode Mode => Plugin.Configuration.BroadcastMode;
 
+    // Small per-bar string caches to avoid 60~144Hz per-frame string allocations.
+    private string? cachedRawLyricLine;
+    private string cachedTrimmedLyricLine = string.Empty;
+    private string? cachedProcName;
+    private int cachedBitrate;
+    private string cachedProcSubtitle = string.Empty;
+    private string? cachedSleepTimeStr;
+    private string? cachedSleepTag;
+    private string cachedSleepTrailing = string.Empty;
+    private string? cachedOnAirStatus;
+    private bool cachedOnAirFlag;
+    private bool cachedOnAirZh;
+    private string cachedOnAirTip = string.Empty;
+
     protected override bool ShouldShow()
     {
         var mode = Plugin.Configuration.BroadcastBarVisibility;
@@ -82,17 +96,50 @@ internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
                     lyric.PositionMs + (lyric.IsPlaying ? Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - lyric.TimestampUnixMs) : 0),
                     0, lyric.DurationMs);
                 progress = (float)(curMs / (double)lyric.DurationMs);
-                var timeStr = $"{UiUtil.FormatTime(TimeSpan.FromMilliseconds(curMs))} / {UiUtil.FormatTime(TimeSpan.FromMilliseconds(lyric.DurationMs))}";
-                trailing = st.State == "Hibernating" ? $"{timeStr} · {stateTag}" : timeStr;
+                var timeStr = UiUtil.FormatTimePairMs(curMs, lyric.DurationMs);
+                if (st.State == "Hibernating")
+                {
+                    if (!ReferenceEquals(timeStr, cachedSleepTimeStr) || !ReferenceEquals(stateTag, cachedSleepTag))
+                    {
+                        cachedSleepTimeStr = timeStr;
+                        cachedSleepTag = stateTag;
+                        cachedSleepTrailing = $"{timeStr} · {stateTag}";
+                    }
+                    trailing = cachedSleepTrailing;
+                }
+                else
+                {
+                    trailing = timeStr;
+                }
                 playing = st.State == "Streaming" && lyric.IsPlaying;
             }
 
-            var hasLyricLine = !string.IsNullOrWhiteSpace(lyric?.Line);
-            var subtitle = hasLyricLine
-                               ? lyric!.Line!.Trim()
-                               : !string.IsNullOrEmpty(st.CapturedProcessName)
-                                   ? $"{st.CapturedProcessName} · Opus {st.BitrateKbps}k"
-                                   : stateTag;
+            var rawLine = lyric?.Line;
+            var hasLyricLine = !string.IsNullOrWhiteSpace(rawLine);
+            string subtitle;
+            if (hasLyricLine)
+            {
+                if (!ReferenceEquals(rawLine, cachedRawLyricLine))
+                {
+                    cachedRawLyricLine = rawLine;
+                    cachedTrimmedLyricLine = rawLine!.Trim();
+                }
+                subtitle = cachedTrimmedLyricLine;
+            }
+            else if (!string.IsNullOrEmpty(st.CapturedProcessName))
+            {
+                if (!string.Equals(st.CapturedProcessName, cachedProcName, StringComparison.Ordinal) || st.BitrateKbps != cachedBitrate)
+                {
+                    cachedProcName = st.CapturedProcessName;
+                    cachedBitrate = st.BitrateKbps;
+                    cachedProcSubtitle = $"{st.CapturedProcessName} · Opus {st.BitrateKbps}k";
+                }
+                subtitle = cachedProcSubtitle;
+            }
+            else
+            {
+                subtitle = stateTag;
+            }
             var lyricProgress = hasLyricLine ? OverheadLyricsOverlay.ComputeLineProgressNormalized(lyric) : -1f;
 
             var cover = Theme.Covers.GetOrFetch(st.SmtcCoverPath, lyric?.CoverUrl);
@@ -120,7 +167,7 @@ internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
                 var elapsed = snap.Position + (snap.IsPlaying ? DateTimeOffset.UtcNow - snap.AsOf : TimeSpan.Zero);
                 if (elapsed > total) elapsed = total;
                 frac = (float)(elapsed / total);
-                trailing = $"{UiUtil.FormatTime(elapsed)} / {UiUtil.FormatTime(total)}";
+                trailing = UiUtil.FormatTimePair(elapsed, total);
             }
 
             var col = onAir ? Theme.Accent : Theme.Neutral;
@@ -139,7 +186,7 @@ internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
         if (loaded && player!.Position is { } pos && pos.Total > TimeSpan.Zero)
         {
             localFrac = Math.Clamp((float)(pos.Current / pos.Total), 0f, 1f);
-            localTime = $"{UiUtil.FormatTime(pos.Current)} / {UiUtil.FormatTime(pos.Total)}";
+            localTime = UiUtil.FormatTimePair(pos.Current, pos.Total);
             var totalSec = pos.Total.TotalSeconds;
             onSeek = f => player.Seek(TimeSpan.FromSeconds(f * totalSec));
         }
@@ -173,12 +220,21 @@ internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
         if (onAirAlpha > 0.03f)
         {
             cursorX -= btnSize;
-            var tip = L.T(
-                $"{BroadcastTab.StatusText(broadcast.BroadcastStatus)}\nClick to go {(onAir ? "off" : "on")} air.",
-                $"{BroadcastTab.StatusText(broadcast.BroadcastStatus)}\n点击{(onAir ? "停止" : "开始")}播歌。");
+            var statusStr = BroadcastTab.StatusText(broadcast.BroadcastStatus);
+            var isZh = L.IsChinese;
+            if (!string.Equals(statusStr, cachedOnAirStatus, StringComparison.Ordinal) ||
+                onAir != cachedOnAirFlag || isZh != cachedOnAirZh)
+            {
+                cachedOnAirStatus = statusStr;
+                cachedOnAirFlag = onAir;
+                cachedOnAirZh = isZh;
+                cachedOnAirTip = isZh
+                                     ? $"{statusStr}\n点击{(onAir ? "停止" : "开始")}播歌。"
+                                     : $"{statusStr}\nClick to go {(onAir ? "off" : "on")} air.";
+            }
             if (UiWidgets.GhostIconButton(Theme, "bbar_onair",
                                           onAir ? FontAwesomeIcon.BroadcastTower : FontAwesomeIcon.PowerOff,
-                                          tip, new Vector2(cursorX, topY), btnSize,
+                                          cachedOnAirTip, new Vector2(cursorX, topY), btnSize,
                                           btnCol, onAirAlpha, filledPill: onAir && hoverAlpha > 0.25f))
                 broadcast.SetOnAir(!onAir);
             cursorX -= gap;
@@ -215,10 +271,12 @@ internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
                 monitor.Sync(player);
 
                 cursorX -= btnSize;
+                var monTip = monitor.Muted
+                                 ? L.T("Monitor volume\nRight-click to unmute", "监听音量\n右键点击取消静音")
+                                 : L.T("Monitor volume\nRight-click to mute", "监听音量\n右键点击静音");
                 if (UiWidgets.GhostIconButton(Theme, "bbar_mon",
                                               monitor.Muted ? FontAwesomeIcon.VolumeMute : FontAwesomeIcon.VolumeUp,
-                                              L.T($"Monitor volume\nRight-click to {(monitor.Muted ? "unmute" : "mute")}",
-                                                  $"监听音量\n右键点击{(monitor.Muted ? "取消静音" : "静音")}"),
+                                              monTip,
                                               new Vector2(cursorX, topY), btnSize,
                                               monitor.Muted ? Theme.Danger : null, hoverAlpha))
                     ImGui.OpenPopup("monitor-volume");

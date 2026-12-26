@@ -12,13 +12,22 @@ namespace Pulsar.Windows;
 
 internal sealed class ListeningTab(Plugin plugin, UiTheme theme)
 {
-    private static string[] GetBarModeLabels() =>
+    private static readonly string[] BarModeLabelsEn = ["Nearby", "Listening", "Always", "Never"];
+    private static readonly string[] BarModeLabelsZh = ["有人时", "收听时", "始终", "隐藏"];
+
+    private static readonly string[] AmbientModeLabelsEn =
     [
-        L.T("Nearby", "有人时"),
-        L.T("Listening", "收听时"),
-        L.T("Always", "始终"),
-        L.T("Never", "隐藏"),
+        $"{FontAwesomeIcon.VolumeMute.ToIconString()} Off",
+        $"{FontAwesomeIcon.Magic.ToIconString()} Autoplay Nearby",
     ];
+
+    private static readonly string[] AmbientModeLabelsZh =
+    [
+        $"{FontAwesomeIcon.VolumeMute.ToIconString()} 关闭收听",
+        $"{FontAwesomeIcon.Magic.ToIconString()} 自动收听附近",
+    ];
+
+    private static string[] GetBarModeLabels() => L.IsChinese ? BarModeLabelsZh : BarModeLabelsEn;
 
     // Reused across frames to avoid allocations
     private readonly List<CardOption> options = [];
@@ -175,11 +184,7 @@ internal sealed class ListeningTab(Plugin plugin, UiTheme theme)
         UiWidgets.SubtleDivider(theme, 4f);
 
         // Quick ambient mode segmented control
-        string[] modeLabels =
-        [
-            $"{FontAwesomeIcon.VolumeMute.ToIconString()} {L.T("Off", "关闭收听")}",
-            $"{FontAwesomeIcon.Magic.ToIconString()} {L.T("Autoplay Nearby", "自动收听附近")}",
-        ];
+        var modeLabels = L.IsChinese ? AmbientModeLabelsZh : AmbientModeLabelsEn;
         var ambientIdx = listening.HasPin ? -1 : listening.AutoPlay ? 1 : 0;
         var modePicked = UiWidgets.SegmentedControl(theme, "listen_ambient", modeLabels, ambientIdx,
                                                     useIconFont: true, height: 28f * s, accentOverride: heroAccent);

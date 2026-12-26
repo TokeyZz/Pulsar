@@ -242,13 +242,23 @@ internal sealed class LiveCaptureService : IAsyncDisposable
                     }
 
                     // Apply optional gain + transparent C1 soft-knee limiter in pure 32-bit float before Opus encoding.
-                    float outPeak = 0f;
-                    for (var i = 0; i < FrameShorts; i++)
+                    // Fast path: when unity gain (Pure Pass-Through) and peak is below the 0.92f soft-knee threshold,
+                    // SoftLimitC1 is an exact identity transform — skip the entire second 1920-sample pass!
+                    float outPeak;
+                    if (agcGain == 1.0f && rawPeak <= 0.92f)
                     {
-                        var scaled = SoftLimitC1(pcmAccum[i] * agcGain);
-                        var abs = MathF.Abs(scaled);
-                        if (abs > outPeak) outPeak = abs;
-                        pcmAccum[i] = scaled;
+                        outPeak = rawPeak;
+                    }
+                    else
+                    {
+                        outPeak = 0f;
+                        for (var i = 0; i < FrameShorts; i++)
+                        {
+                            var scaled = SoftLimitC1(pcmAccum[i] * agcGain);
+                            var abs = MathF.Abs(scaled);
+                            if (abs > outPeak) outPeak = abs;
+                            pcmAccum[i] = scaled;
+                        }
                     }
 
                     peakHold = Math.Max(outPeak, peakHold * 0.85f);

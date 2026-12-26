@@ -26,15 +26,35 @@ internal static class UiWidgets
         public float ScrollX;
     }
 
+    private sealed class MarqueeCache
+    {
+        public string Text = string.Empty;
+        public float FontSize;
+        public float TextW;
+        public float LineH;
+        public double StartTime;
+    }
+
     private static readonly UiThemePreset[] AllThemes = Enum.GetValues<UiThemePreset>();
     private static readonly ControlBarStyle[] AllBarStyles = Enum.GetValues<ControlBarStyle>();
+    private static readonly Dictionary<FontAwesomeIcon, string> IconStrings = new(32);
     private static readonly Dictionary<uint, float> AnimState = new(128);
     private static readonly Dictionary<uint, Vector4> ColorAnimState = new(32);
     private static readonly Dictionary<uint, float[]> VizState = new(32);
-    private static readonly Dictionary<uint, (string Text, double StartTime)> MarqueeState = new(32);
+    private static readonly Dictionary<uint, MarqueeCache> MarqueeState = new(32);
     private static readonly Dictionary<uint, KaraokeLineCache> LyricScrollState = new(16);
     private static readonly Dictionary<uint, (float Angle, float Speed)> VinylState = new(16);
     private static float currentPadRight;
+
+    internal static string IconStr(FontAwesomeIcon icon)
+    {
+        if (!IconStrings.TryGetValue(icon, out var s))
+        {
+            s = icon.ToIconString();
+            IconStrings[icon] = s;
+        }
+        return s;
+    }
 
     internal static Vector4 SmoothColor(string id, Vector4 target, float speed = 4.5f) =>
         SmoothColorKey(ImGui.GetID(id), target, speed);
@@ -279,7 +299,7 @@ internal static class UiWidgets
 
         using (theme.IconTextFont.Push())
         {
-            ImGui.TextColored(theme.Accent, icon.ToIconString());
+            ImGui.TextColored(theme.Accent, IconStr(icon));
         }
 
         ImGui.SameLine(0f, 7f * s);
@@ -313,7 +333,10 @@ internal static class UiWidgets
         var min = ImGui.GetCursorScreenPos();
         var max = new Vector2(min.X + avail, min.Y + rowH);
 
-        if (ImGui.InvisibleButton($"##chdr_{id}", new Vector2(avail, rowH)))
+        ImGui.PushID(id);
+        var clicked = ImGui.InvisibleButton("##chdr", new Vector2(avail, rowH));
+        ImGui.PopID();
+        if (clicked)
             open = !open;
 
         var hovered = ImGui.IsItemHovered();
@@ -335,7 +358,7 @@ internal static class UiWidgets
 
         using (theme.IconTextFont.Push())
         {
-            var iconStr = icon.ToIconString();
+            var iconStr = IconStr(icon);
             var iconSz = ImGui.CalcTextSize(iconStr);
             dl.AddText(new Vector2(x, midY - (iconSz.Y * 0.5f)), Col(theme.Accent), iconStr);
             x += iconSz.X + (7f * s);
@@ -350,7 +373,7 @@ internal static class UiWidgets
                        Col(theme.TextPrimary), title);
         }
 
-        var chevron = (open ? FontAwesomeIcon.ChevronUp : FontAwesomeIcon.ChevronDown).ToIconString();
+        var chevron = IconStr(open ? FontAwesomeIcon.ChevronUp : FontAwesomeIcon.ChevronDown);
         float chevW;
         using (theme.IconTextFont.Push())
         {
@@ -406,7 +429,10 @@ internal static class UiWidgets
 
         var min = ImGui.GetCursorScreenPos();
         var changed = false;
-        if (ImGui.InvisibleButton($"##sw_{id}", new Vector2(avail, rowH)) && enabled)
+        ImGui.PushID(id);
+        var swClicked = ImGui.InvisibleButton("##sw", new Vector2(avail, rowH));
+        ImGui.PopID();
+        if (swClicked && enabled)
         {
             value = !value;
             changed = true;
@@ -493,7 +519,9 @@ internal static class UiWidgets
 
         if (enabled)
         {
-            ImGui.InvisibleButton($"##sl_{id}", new Vector2(avail, rowH));
+            ImGui.PushID(id);
+            ImGui.InvisibleButton("##sl", new Vector2(avail, rowH));
+            ImGui.PopID();
             hovered = ImGui.IsItemHovered();
             active = ImGui.IsItemActive();
             deactivated = ImGui.IsItemDeactivatedAfterEdit() || ImGui.IsItemDeactivated();
@@ -630,12 +658,16 @@ internal static class UiWidgets
 
         var clicked = -1;
         using var fontScope = useIconFont ? theme.IconTextFont.Push() : null;
+        ImGui.PushID(id);
 
         for (var i = 0; i < labels.Length; i++)
         {
             var segMin = new Vector2(origin.X + pad + (i * segW), origin.Y + pad);
             ImGui.SetCursorScreenPos(segMin);
-            if (ImGui.InvisibleButton($"##seg_{id}_{i}", new Vector2(segW, h - (pad * 2f))))
+            ImGui.PushID(i);
+            var segClicked = ImGui.InvisibleButton("##seg", new Vector2(segW, h - (pad * 2f)));
+            ImGui.PopID();
+            if (segClicked)
                 if (i != selectedIndex)
                     clicked = i;
 
@@ -656,6 +688,8 @@ internal static class UiWidgets
             var txtCol = i == selectedIndex ? theme.TextPrimary : hovered ? theme.TextSecondary : theme.TextMuted;
             dl.AddText(txtPos, Col(txtCol), shown);
         }
+
+        ImGui.PopID();
 
         // Restore cursor below the segmented control
         ImGui.SetCursorScreenPos(new Vector2(origin.X, origin.Y + h));
@@ -694,7 +728,7 @@ internal static class UiWidgets
         {
             using (theme.IconTextFont.Push())
             {
-                var icStr = ic.ToIconString();
+                var icStr = IconStr(ic);
                 var icSz = ImGui.CalcTextSize(icStr);
                 dl.AddText(new Vector2(min.X + padX, midY - (icSz.Y * 0.5f)), Col(tint), icStr);
             }
@@ -753,16 +787,21 @@ internal static class UiWidgets
         var s = ImGuiHelpers.GlobalScale;
         var baseCol = color ?? theme.Accent;
 
-        string fullLabel;
         using (theme.IconTextFont.Push())
         {
-            fullLabel = icon is { } ic ? $"{ic.ToIconString()} {label}" : label;
-            var txtSz = ImGui.CalcTextSize(fullLabel);
-            var btnSz = size ?? new Vector2(txtSz.X + (22f * s), MathF.Max(28f * s, txtSz.Y + (10f * s)));
+            var iconStr = icon is { } ic ? IconStr(ic) : null;
+            var labelSz = ImGui.CalcTextSize(label);
+            var iconSz = iconStr is not null ? ImGui.CalcTextSize(iconStr) : Vector2.Zero;
+            var iconGap = iconStr is not null ? 5f * s : 0f;
+            var contentW = iconSz.X + iconGap + labelSz.X;
+            var contentH = MathF.Max(iconSz.Y, labelSz.Y);
+            var btnSz = size ?? new Vector2(contentW + (22f * s), MathF.Max(28f * s, contentH + (10f * s)));
             var min = ImGui.GetCursorScreenPos();
             var max = min + btnSz;
 
-            var clicked = ImGui.InvisibleButton($"##abtn_{id}", btnSz);
+            ImGui.PushID(id);
+            var clicked = ImGui.InvisibleButton("##abtn", btnSz);
+            ImGui.PopID();
             var hovered = ImGui.IsItemHovered();
             var active = ImGui.IsItemActive();
             if (hovered) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
@@ -771,6 +810,7 @@ internal static class UiWidgets
             var dl = ImGui.GetWindowDrawList();
             var round = MathF.Min(btnSz.Y * 0.5f, 9f * s);
 
+            Vector4 txtCol;
             if (filled)
             {
                 var bg = active
@@ -780,9 +820,7 @@ internal static class UiWidgets
                 if (hovT > 0.02f)
                     dl.AddRect(min, max, Col(new Vector4(1f, 1f, 1f, 0.25f * hovT)), round, ImDrawFlags.None, 1f);
 
-                var txtCol = UiTheme.ContrastText(baseCol);
-                dl.AddText(new Vector2(min.X + ((btnSz.X - txtSz.X) * 0.5f), min.Y + ((btnSz.Y - txtSz.Y) * 0.5f)),
-                           Col(txtCol), fullLabel);
+                txtCol = UiTheme.ContrastText(baseCol);
             }
             else
             {
@@ -792,10 +830,18 @@ internal static class UiWidgets
                 dl.AddRectFilled(min, max, Col(bg), round);
                 var border = Lerp(theme.CardBorder, baseCol with { W = 0.55f }, hovT);
                 dl.AddRect(min, max, Col(border), round, ImDrawFlags.None, 1f);
-                var txtCol = Lerp(theme.TextPrimary, baseCol, 0.25f * hovT);
-                dl.AddText(new Vector2(min.X + ((btnSz.X - txtSz.X) * 0.5f), min.Y + ((btnSz.Y - txtSz.Y) * 0.5f)),
-                           Col(txtCol), fullLabel);
+                txtCol = Lerp(theme.TextPrimary, baseCol, 0.25f * hovT);
             }
+
+            var textColU32 = Col(txtCol);
+            var startX = min.X + ((btnSz.X - contentW) * 0.5f);
+            var midY = min.Y + (btnSz.Y * 0.5f);
+            if (iconStr is not null)
+            {
+                dl.AddText(new Vector2(startX, midY - (iconSz.Y * 0.5f)), textColU32, iconStr);
+                startX += iconSz.X + iconGap;
+            }
+            dl.AddText(new Vector2(startX, midY - (labelSz.Y * 0.5f)), textColU32, label);
 
             return clicked;
         }
@@ -928,7 +974,10 @@ internal static class UiWidgets
             var min = ImGui.GetCursorScreenPos();
             var max = min + new Vector2(cardW, cardH);
 
-            if (ImGui.InvisibleButton($"##theme_card_{i}", new Vector2(cardW, cardH)) && !isSel)
+            ImGui.PushID(i);
+            var cardClicked = ImGui.InvisibleButton("##theme_card", new Vector2(cardW, cardH));
+            ImGui.PopID();
+            if (cardClicked && !isSel)
             {
                 selected = p;
                 changed = true;
@@ -996,7 +1045,10 @@ internal static class UiWidgets
             var min = ImGui.GetCursorScreenPos();
             var max = min + new Vector2(cardW, cardH);
 
-            if (ImGui.InvisibleButton($"##barstyle_{i}", new Vector2(cardW, cardH)) && !isSel)
+            ImGui.PushID(i);
+            var styleClicked = ImGui.InvisibleButton("##barstyle", new Vector2(cardW, cardH));
+            ImGui.PopID();
+            if (styleClicked && !isSel)
             {
                 selected = st;
                 changed = true;
@@ -1134,24 +1186,42 @@ internal static class UiWidgets
         if (string.IsNullOrEmpty(text) || maxWidth <= 2f) return;
 
         var dl = ImGui.GetWindowDrawList();
-        var txtSz = ImGui.CalcTextSize(text);
-        var lineH = txtSz.Y;
+        var fontSize = ImGui.GetFontSize();
+        var key = ImGui.GetID(id) ^ 0x7CF438CDu;
+        var now = ImGui.GetTime();
+
+        if (!MarqueeState.TryGetValue(key, out var st))
+        {
+            if (MarqueeState.Count > 96) MarqueeState.Clear();
+            st = new MarqueeCache();
+            MarqueeState[key] = st;
+        }
+
+        if (!ReferenceEquals(st.Text, text) && !string.Equals(st.Text, text, StringComparison.Ordinal))
+        {
+            var txtSz = ImGui.CalcTextSize(text);
+            st.Text = text;
+            st.FontSize = fontSize;
+            st.TextW = txtSz.X;
+            st.LineH = txtSz.Y;
+            st.StartTime = now;
+        }
+        else if (MathF.Abs(st.FontSize - fontSize) > 0.1f)
+        {
+            var txtSz = ImGui.CalcTextSize(text);
+            st.FontSize = fontSize;
+            st.TextW = txtSz.X;
+            st.LineH = txtSz.Y;
+        }
+
+        var lineH = st.LineH;
         var clipMin = new Vector2(pos.X, pos.Y - 2f);
         var clipMax = new Vector2(pos.X + maxWidth, pos.Y + lineH + 3f);
 
         float offsetX = 0f;
-        var overflow = txtSz.X - maxWidth;
+        var overflow = st.TextW - maxWidth;
         if (overflow > 3f)
         {
-            var key = ImGui.GetID(id) ^ 0x7CF438CDu;
-            var now = ImGui.GetTime();
-            if (!MarqueeState.TryGetValue(key, out var st) || !string.Equals(st.Text, text, StringComparison.Ordinal))
-            {
-                if (MarqueeState.Count > 96) MarqueeState.Clear();
-                st = (text, now);
-                MarqueeState[key] = st;
-            }
-
             const float holdStart = 1.9f;
             const float holdEnd = 1.6f;
             var pxPerSec = 28f * ImGuiHelpers.GlobalScale;
@@ -1305,7 +1375,9 @@ internal static class UiWidgets
 
         var prevCursor = ImGui.GetCursorScreenPos();
         ImGui.SetCursorScreenPos(pos);
-        var clicked = ImGui.InvisibleButton($"##ghost_{id}", new Vector2(diameter, diameter));
+        ImGui.PushID(id);
+        var clicked = ImGui.InvisibleButton("##ghost", new Vector2(diameter, diameter));
+        ImGui.PopID();
         var hovered = ImGui.IsItemHovered();
         var active = ImGui.IsItemActive();
         if (hovered)
@@ -1397,7 +1469,7 @@ internal static class UiWidgets
         using (ImRaii.PushFont(UiBuilder.IconFont))
         {
             var font = ImGui.GetFont();
-            var icStr = icon.ToIconString();
+            var icStr = IconStr(icon);
             var baseSize = MathF.Max(1f, ImGui.GetFontSize());
             var scaleRatio = targetSize / baseSize;
 

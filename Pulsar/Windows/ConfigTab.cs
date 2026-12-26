@@ -16,6 +16,19 @@ namespace Pulsar.Windows;
 
 internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManager, UiTheme theme) : IDisposable
 {
+    private static readonly string[] SubLabelsEn = ["General", "Lyrics", "Proxy", "Tools"];
+    private static readonly string[] SubLabelsZh = ["外观与常规", "角色歌词", "网络代理", "高级工具"];
+    private static readonly string[] ListenBarLabelsEn = ["Nearby", "Playing", "Always", "Never"];
+    private static readonly string[] ListenBarLabelsZh = ["有人时", "收听时", "始终", "隐藏"];
+    private static readonly string[] BcastBarLabelsEn = ["Live", "Always", "Never"];
+    private static readonly string[] BcastBarLabelsZh = ["播歌时", "始终", "隐藏"];
+    private static readonly string[] LangLabelsEn = ["Auto", "简体中文", "English"];
+    private static readonly string[] LangLabelsZh = ["跟随系统", "简体中文", "English"];
+    private static readonly string[] LayoutLabelsEn = ["Overhead", "Both Sides", "Right", "Left"];
+    private static readonly string[] LayoutLabelsZh = ["头顶横向", "双侧竖排", "右侧竖排", "左侧竖排"];
+    private static readonly string[] ProxyModeLabelsEn = ["System (Auto-Direct)", "Custom Proxy", "Direct"];
+    private static readonly string[] ProxyModeLabelsZh = ["系统代理·自动回退", "自定义代理", "直接连接"];
+
     private int subTab; // 0=Appearance & General, 1=Lyrics, 2=Proxy, 3=Tools
     private bool notifyOpen;
 
@@ -41,13 +54,7 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
     public void Draw()
     {
         var s = ImGuiHelpers.GlobalScale;
-        string[] subLabels =
-        [
-            L.T("General", "外观与常规"),
-            L.T("Lyrics", "角色歌词"),
-            L.T("Proxy", "网络代理"),
-            L.T("Tools", "高级工具"),
-        ];
+        var subLabels = L.IsChinese ? SubLabelsZh : SubLabelsEn;
 
         var picked = UiWidgets.SegmentedControl(theme, "cfg_subtabs", subLabels, subTab, height: 28f * s);
         if (picked >= 0) subTab = picked;
@@ -118,13 +125,7 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
             var availRow = UiWidgets.AvailX();
             var segW = MathF.Min(260f * s, availRow * 0.64f);
 
-            string[] listenBarLabels =
-            [
-                L.T("Nearby", "有人时"),
-                L.T("Playing", "收听时"),
-                L.T("Always", "始终"),
-                L.T("Never", "隐藏"),
-            ];
+            var listenBarLabels = L.IsChinese ? ListenBarLabelsZh : ListenBarLabelsEn;
             var listenBarIdx = Math.Max(0, Array.IndexOf(ListeningBar.BarModes, cfg.ListeningBarVisibility));
             var lRowPos = ImGui.GetCursorScreenPos();
             ImGui.SetCursorScreenPos(new Vector2(lRowPos.X, lRowPos.Y + (3f * s)));
@@ -140,12 +141,7 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
                 cfg.Save();
             }
 
-            string[] bcastBarLabels =
-            [
-                L.T("Live", "播歌时"),
-                L.T("Always", "始终"),
-                L.T("Never", "隐藏"),
-            ];
+            var bcastBarLabels = L.IsChinese ? BcastBarLabelsZh : BcastBarLabelsEn;
             var bcastBarMode = Enum.IsDefined(cfg.BroadcastBarVisibility)
                                    ? cfg.BroadcastBarVisibility
                                    : BroadcastBarMode.WhileBroadcasting;
@@ -195,12 +191,7 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
             UiWidgets.CardTitle(theme, FontAwesomeIcon.Globe, L.T("Language & Audio", "语言与游戏音效"));
             ImGuiHelpers.ScaledDummy(4f);
 
-            string[] langLabels =
-            [
-                L.T("Auto", "跟随系统"),
-                "简体中文",
-                "English",
-            ];
+            var langLabels = L.IsChinese ? LangLabelsZh : LangLabelsEn;
             var langPicked = UiWidgets.SegmentedControl(theme, "ui_lang_seg", langLabels, (int)cfg.Language, height: 26f * s);
             if (langPicked >= 0)
             {
@@ -314,13 +305,7 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
             UiWidgets.CardTitle(theme, FontAwesomeIcon.Brush, L.T("Layout & Color Theme", "排版方式与配色预览"));
             ImGuiHelpers.ScaledDummy(4f);
 
-            string[] layoutLabels =
-            [
-                L.T("Overhead", "头顶横向"),
-                L.T("Both Sides", "双侧竖排"),
-                L.T("Right", "右侧竖排"),
-                L.T("Left", "左侧竖排"),
-            ];
+            var layoutLabels = L.IsChinese ? LayoutLabelsZh : LayoutLabelsEn;
             var layoutIdx = Math.Clamp((int)cfg.OverheadLyricsLayout, 0, layoutLabels.Length - 1);
             var pickedLayout = UiWidgets.SegmentedControl(theme, "lyric_layout_seg", layoutLabels, layoutIdx, height: 26f * s);
             if (pickedLayout >= 0)
@@ -559,12 +544,7 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
 
         ImGuiHelpers.ScaledDummy(4f);
 
-        string[] modeLabels =
-        [
-            L.T("System (Auto-Direct)", "系统代理·自动回退"),
-            L.T("Custom Proxy", "自定义代理"),
-            L.T("Direct", "直接连接"),
-        ];
+        var modeLabels = L.IsChinese ? ProxyModeLabelsZh : ProxyModeLabelsEn;
         var picked = UiWidgets.SegmentedControl(theme, "proxy_mode_seg", modeLabels, (int)cfg.LiveProxyMode, height: 28f * s);
         if (picked >= 0)
         {

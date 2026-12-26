@@ -133,7 +133,7 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
     {
         var decoder = OpusCodecFactory.CreateDecoder(SampleRate, Channels);
         var pcmFloats = new float[FrameSamplesPerChannel * Channels * 3]; // up to 60ms frame safety margin
-        var pcmByteScratch = new byte[pcmFloats.Length * sizeof(float)];
+        var batchPcmScratch = new byte[FrameSamplesPerChannel * BytesPerSampleFrame * 8];
         var frameRanges = new Range[32];
         var recvBuffer = new byte[64 * 1024];
         using var messageStream = new MemoryStream();
@@ -186,6 +186,7 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
                     if (!LiveStreamProtocol.TryDecodeAudioBatch(span, out _, out _, out _, frameRanges, out var frameCount))
                         continue;
 
+                    var batchBytesWritten = 0;
                     for (var i = 0; i < frameCount; i++)
                     {
                         try
@@ -194,16 +195,25 @@ internal sealed class LiveOpusWaveProvider : IWaveProvider, IDisposable
                             var samplesPerCh = decoder.Decode(frameSpan, pcmFloats.AsSpan(), FrameSamplesPerChannel, false);
                             if (samplesPerCh <= 0) continue;
                             var byteLen = samplesPerCh * BytesPerSampleFrame;
-                            var pcmBytes = MemoryMarshal.AsBytes(pcmFloats.AsSpan(0, samplesPerCh * Channels));
-                            pcmBytes.CopyTo(pcmByteScratch);
-                            lock (bufferLock)
+                            if (batchBytesWritten + byteLen > batchPcmScratch.Length)
                             {
-                                jitterBuffer.AddSamples(pcmByteScratch, 0, byteLen);
+                                Array.Resize(ref batchPcmScratch, Math.Max(batchPcmScratch.Length * 2, batchBytesWritten + byteLen));
                             }
+                            var pcmBytes = MemoryMarshal.AsBytes(pcmFloats.AsSpan(0, samplesPerCh * Channels));
+                            pcmBytes.CopyTo(batchPcmScratch.AsSpan(batchBytesWritten, byteLen));
+                            batchBytesWritten += byteLen;
                         }
                         catch (Exception decodeEx)
                         {
                             Log.Verbose("Opus frame decode skipped: {msg}", decodeEx.Message);
+                        }
+                    }
+
+                    if (batchBytesWritten > 0)
+                    {
+                        lock (bufferLock)
+                        {
+                            jitterBuffer.AddSamples(batchPcmScratch, 0, batchBytesWritten);
                         }
                     }
                 }

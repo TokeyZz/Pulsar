@@ -20,6 +20,36 @@ internal enum MainTab
 
 public class MainWindow : Window, IDisposable
 {
+    private static readonly string[] NavLabelsEn =
+    [
+        $"{FontAwesomeIcon.Headphones.ToIconString()} Listening",
+        $"{FontAwesomeIcon.BroadcastTower.ToIconString()} Broadcast",
+        $"{FontAwesomeIcon.SlidersH.ToIconString()} Settings",
+    ];
+
+    private static readonly string[] NavLabelsZh =
+    [
+        $"{FontAwesomeIcon.Headphones.ToIconString()} 收听",
+        $"{FontAwesomeIcon.BroadcastTower.ToIconString()} 播歌",
+        $"{FontAwesomeIcon.SlidersH.ToIconString()} 设置",
+    ];
+
+    private static readonly string[] NavLabelsDebugEn =
+    [
+        $"{FontAwesomeIcon.Headphones.ToIconString()} Listen",
+        $"{FontAwesomeIcon.BroadcastTower.ToIconString()} Broadcast",
+        $"{FontAwesomeIcon.SlidersH.ToIconString()} Settings",
+        $"{FontAwesomeIcon.Wrench.ToIconString()} Debug",
+    ];
+
+    private static readonly string[] NavLabelsDebugZh =
+    [
+        $"{FontAwesomeIcon.Headphones.ToIconString()} 收听",
+        $"{FontAwesomeIcon.BroadcastTower.ToIconString()} 播歌",
+        $"{FontAwesomeIcon.SlidersH.ToIconString()} 设置",
+        $"{FontAwesomeIcon.Wrench.ToIconString()} 调试",
+    ];
+
     private readonly Plugin plugin;
 
     private readonly FileDialogManager fileDialogManager;
@@ -151,20 +181,9 @@ public class MainWindow : Window, IDisposable
         var debug = plugin.Configuration.DebugMode;
         if (!debug && activeNavIndex > 2) activeNavIndex = 0;
 
-        string[] navLabels = debug
-            ?
-            [
-                $"{FontAwesomeIcon.Headphones.ToIconString()} {L.T("Listen", "收听")}",
-                $"{FontAwesomeIcon.BroadcastTower.ToIconString()} {L.T("Broadcast", "播歌")}",
-                $"{FontAwesomeIcon.SlidersH.ToIconString()} {L.T("Settings", "设置")}",
-                $"{FontAwesomeIcon.Wrench.ToIconString()} {L.T("Debug", "调试")}",
-            ]
-            :
-            [
-                $"{FontAwesomeIcon.Headphones.ToIconString()} {L.T("Listening", "收听")}",
-                $"{FontAwesomeIcon.BroadcastTower.ToIconString()} {L.T("Broadcast", "播歌")}",
-                $"{FontAwesomeIcon.SlidersH.ToIconString()} {L.T("Settings", "设置")}",
-            ];
+        var navLabels = debug
+                            ? (L.IsChinese ? NavLabelsDebugZh : NavLabelsDebugEn)
+                            : (L.IsChinese ? NavLabelsZh : NavLabelsEn);
 
         var picked = UiWidgets.SegmentedControl(
             Theme, "main_nav", navLabels, activeNavIndex,

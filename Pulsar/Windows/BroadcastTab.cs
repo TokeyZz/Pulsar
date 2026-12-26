@@ -30,33 +30,21 @@ internal sealed class BroadcastTab : IDisposable
     private static readonly string RelayGuideUrl =
         "https://github.com/TokeyZz/Pulsar#" + Uri.EscapeDataString("自建免费-cloudflare-workers-中继部署教程含完整源码");
 
-    private static string[] GetModeShortLabels() =>
-    [
-        L.T("Folder", "本地目录"),
-        L.T("Mod", "Mod音频"),
-        "Beefweb",
-        L.T("Live", "实时内录"),
-    ];
+    private static readonly string[] ModeShortLabelsEn = ["Folder", "Mod", "Beefweb", "Live"];
+    private static readonly string[] ModeShortLabelsZh = ["本地目录", "Mod音频", "Beefweb", "实时内录"];
+    private static readonly string[] LiveTargetShortLabelsEn = ["Auto", "Process", "System"];
+    private static readonly string[] LiveTargetShortLabelsZh = ["自动识别", "指定进程", "系统全局"];
+    private static readonly string[] LiveTransportShortLabelsEn = ["Relay (CF / VPS)", "Direct Host"];
+    private static readonly string[] LiveTransportShortLabelsZh = ["中继服务器 (CF / VPS)", "本机直连"];
+    private static readonly string[] BarModeShortLabelsEn = ["Live", "Always", "Never"];
+    private static readonly string[] BarModeShortLabelsZh = ["播歌时", "始终", "隐藏"];
+    private static readonly string[] BitrateLabelsEn = ["128k", "192k", "256k ★", "384k", "510k"];
+    private static readonly string[] BitrateLabelsZh = ["128k", "192k", "256k 推荐", "384k", "510k 极限"];
 
-    private static string[] GetLiveTargetShortLabels() =>
-    [
-        L.T("Auto", "自动识别"),
-        L.T("Process", "指定进程"),
-        L.T("System", "系统全局"),
-    ];
-
-    private static string[] GetLiveTransportShortLabels() =>
-    [
-        L.T("Relay (CF / VPS)", "中继服务器 (CF / VPS)"),
-        L.T("Direct Host", "本机直连"),
-    ];
-
-    private static string[] GetBarModeShortLabels() =>
-    [
-        L.T("Live", "播歌时"),
-        L.T("Always", "始终"),
-        L.T("Never", "隐藏"),
-    ];
+    private static string[] GetModeShortLabels() => L.IsChinese ? ModeShortLabelsZh : ModeShortLabelsEn;
+    private static string[] GetLiveTargetShortLabels() => L.IsChinese ? LiveTargetShortLabelsZh : LiveTargetShortLabelsEn;
+    private static string[] GetLiveTransportShortLabels() => L.IsChinese ? LiveTransportShortLabelsZh : LiveTransportShortLabelsEn;
+    private static string[] GetBarModeShortLabels() => L.IsChinese ? BarModeShortLabelsZh : BarModeShortLabelsEn;
 
     private BroadcastMode mode;
     private bool liveConfigOpen;
@@ -723,7 +711,7 @@ internal sealed class BroadcastTab : IDisposable
         ImGui.TextColored(theme.TextSecondary, L.T("Opus Bitrate (32-bit Float Hi-Fi)", "Opus 音质码率（全链路 32-bit 浮点）"));
         var bitrateIdx = Array.IndexOf(LiveBitrateOptions, cfg.LiveBitrateKbps);
         if (bitrateIdx < 0) bitrateIdx = 2; // default highlight 256k
-        string[] bitrateLabels = ["128k", "192k", L.T("256k ★", "256k 推荐"), "384k", L.T("510k", "510k 极限")];
+        var bitrateLabels = L.IsChinese ? BitrateLabelsZh : BitrateLabelsEn;
 
         var applyW = 76f * s;
         var sp = ImGui.GetStyle().ItemSpacing.X;

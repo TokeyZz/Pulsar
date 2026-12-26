@@ -16,6 +16,9 @@ public enum UiLanguage
 /// </summary>
 internal static class L
 {
+    private static readonly bool SystemIsChinese =
+        CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+
     private static volatile UiLanguage configured = UiLanguage.Auto;
 
     public static UiLanguage Configured => configured;
@@ -24,7 +27,7 @@ internal static class L
     {
         UiLanguage.ChineseSimplified => true,
         UiLanguage.English => false,
-        _ => CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase),
+        _ => SystemIsChinese,
     };
 
     public static void SetLanguage(UiLanguage language)

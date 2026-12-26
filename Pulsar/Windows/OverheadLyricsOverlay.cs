@@ -21,6 +21,15 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
     private string lastTransRaw = string.Empty;
     private long lastChangeTickMs;
 
+    // Input reference caches to eliminate per-frame Trim() and idle-header string allocations.
+    private string? cachedInputLineRef;
+    private string cachedInputLineTrimmed = string.Empty;
+    private string? cachedInputTransRef;
+    private string cachedInputTransTrimmed = string.Empty;
+    private string? cachedIdleArtist;
+    private string? cachedIdleTitle;
+    private string cachedIdleHeader = string.Empty;
+
     private readonly record struct WordTimingEntry(long StartMs, long DurMs, int CharLen);
     private static string? cachedWordTimingsRaw;
     private static WordTimingEntry[] cachedWordTimings = [];
@@ -95,8 +104,40 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
         if (cfg.OverheadLyricsHideWhenPaused && !lyric.IsPlaying)
             return;
 
-        var primaryRaw = lyric.Line?.Trim() ?? string.Empty;
-        var transRaw = cfg.OverheadLyricsShowTranslation ? lyric.Translation?.Trim() ?? string.Empty : string.Empty;
+        var rawLine = lyric.Line;
+        string primaryRaw;
+        if (string.IsNullOrEmpty(rawLine))
+        {
+            primaryRaw = string.Empty;
+        }
+        else if (ReferenceEquals(rawLine, cachedInputLineRef))
+        {
+            primaryRaw = cachedInputLineTrimmed;
+        }
+        else
+        {
+            cachedInputLineRef = rawLine;
+            cachedInputLineTrimmed = rawLine.Trim();
+            primaryRaw = cachedInputLineTrimmed;
+        }
+
+        string transRaw;
+        var rawTrans = cfg.OverheadLyricsShowTranslation ? lyric.Translation : null;
+        if (string.IsNullOrEmpty(rawTrans))
+        {
+            transRaw = string.Empty;
+        }
+        else if (ReferenceEquals(rawTrans, cachedInputTransRef))
+        {
+            transRaw = cachedInputTransTrimmed;
+        }
+        else
+        {
+            cachedInputTransRef = rawTrans;
+            cachedInputTransTrimmed = rawTrans.Trim();
+            transRaw = cachedInputTransTrimmed;
+        }
+
         if (string.Equals(transRaw, primaryRaw, StringComparison.Ordinal))
             transRaw = string.Empty;
 
@@ -106,9 +147,16 @@ internal sealed class OverheadLyricsOverlay(Plugin plugin, UiTheme theme)
             if (!cfg.OverheadLyricsShowTrackWhenIdle || string.IsNullOrWhiteSpace(lyric.TrackTitle))
                 return;
 
-            primaryRaw = !string.IsNullOrWhiteSpace(lyric.TrackArtist)
-                ? $"♪ {lyric.TrackArtist} - {lyric.TrackTitle}"
-                : $"♪ {lyric.TrackTitle}";
+            if (!ReferenceEquals(lyric.TrackArtist, cachedIdleArtist) ||
+                !ReferenceEquals(lyric.TrackTitle, cachedIdleTitle))
+            {
+                cachedIdleArtist = lyric.TrackArtist;
+                cachedIdleTitle = lyric.TrackTitle;
+                cachedIdleHeader = !string.IsNullOrWhiteSpace(lyric.TrackArtist)
+                                       ? $"♪ {lyric.TrackArtist} - {lyric.TrackTitle}"
+                                       : $"♪ {lyric.TrackTitle}";
+            }
+            primaryRaw = cachedIdleHeader;
             transRaw = string.Empty;
             isIdleTrackHeader = true;
         }

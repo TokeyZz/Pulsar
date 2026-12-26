@@ -24,6 +24,20 @@ internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
         ListeningBarMode.Never,
     ];
 
+    // Small per-bar string caches to avoid 60~144Hz per-frame string allocations.
+    private string? cachedRawLyricLine;
+    private string cachedTrimmedLyricLine = string.Empty;
+    private string? cachedFromName;
+    private bool cachedFromZh;
+    private string cachedFromSubtitle = string.Empty;
+    private string? cachedSrcTipName;
+    private bool cachedSrcTipZh;
+    private string cachedSrcTip = string.Empty;
+    private int cachedNearbyCount = -1;
+    private string? cachedNearbyName;
+    private bool cachedNearbyZh;
+    private string cachedNearbyTitle = string.Empty;
+
     protected override bool ShouldShow()
     {
         if (Plugin.Listening is not { } listening) return false;
@@ -44,16 +58,26 @@ internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
         var sources = listening.View;
         if (ListeningUi.ActiveSource(sources) is not { } source)
         {
-            var nearby = sources.Count switch
+            var isZh = L.IsChinese;
+            var firstName = sources.Count == 1 ? sources[0].NameOrFallback : null;
+            if (sources.Count != cachedNearbyCount ||
+                !string.Equals(firstName, cachedNearbyName, StringComparison.Ordinal) ||
+                isZh != cachedNearbyZh)
             {
-                0 => L.T("No one nearby is broadcasting", "附近暂时没有人在播歌"),
-                1 => L.T($"{sources[0].NameOrFallback} is broadcasting nearby", $"{sources[0].NameOrFallback} 正在附近播歌"),
-                _ => L.T($"{sources.Count} broadcasters nearby", $"附近有 {sources.Count} 位玩家正在播歌"),
-            };
+                cachedNearbyCount = sources.Count;
+                cachedNearbyName = firstName;
+                cachedNearbyZh = isZh;
+                cachedNearbyTitle = sources.Count switch
+                {
+                    0 => isZh ? "附近暂时没有人在播歌" : "No one nearby is broadcasting",
+                    1 => isZh ? $"{firstName} 正在附近播歌" : $"{firstName} is broadcasting nearby",
+                    _ => isZh ? $"附近有 {sources.Count} 位玩家正在播歌" : $"{sources.Count} broadcasters nearby",
+                };
+            }
             var idleSub = sources.Count == 0
                               ? L.T("Waiting for nearby broadcasters", "等待附近玩家开播")
                               : L.T("Hover to choose broadcaster", "悬停切换收听播主");
-            return new ControlBarModel(nearby, idleSub,
+            return new ControlBarModel(cachedNearbyTitle, idleSub,
                                        null, 0f, false, false, 0f, Theme.Neutral, default);
         }
 
@@ -64,10 +88,30 @@ internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
         var lyric = playback.LiveLyric;
 
         var title = ListeningUi.DescribeTrack(source);
-        var hasLyricLine = !string.IsNullOrWhiteSpace(lyric?.Line);
-        var subtitle = hasLyricLine
-                           ? lyric!.Line!.Trim()
-                           : L.T($"From {source.NameOrFallback}", $"来自 {source.NameOrFallback}");
+        var rawLine = lyric?.Line;
+        var hasLyricLine = !string.IsNullOrWhiteSpace(rawLine);
+        string subtitle;
+        if (hasLyricLine)
+        {
+            if (!ReferenceEquals(rawLine, cachedRawLyricLine))
+            {
+                cachedRawLyricLine = rawLine;
+                cachedTrimmedLyricLine = rawLine!.Trim();
+            }
+            subtitle = cachedTrimmedLyricLine;
+        }
+        else
+        {
+            var isZh = L.IsChinese;
+            var name = source.NameOrFallback;
+            if (!string.Equals(name, cachedFromName, StringComparison.Ordinal) || isZh != cachedFromZh)
+            {
+                cachedFromName = name;
+                cachedFromZh = isZh;
+                cachedFromSubtitle = isZh ? $"来自 {name}" : $"From {name}";
+            }
+            subtitle = cachedFromSubtitle;
+        }
         var lyricProgress = hasLyricLine ? OverheadLyricsOverlay.ComputeLineProgressNormalized(lyric) : -1f;
 
         var frac = 0f;
@@ -75,12 +119,12 @@ internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
         if (isLive && ListeningUi.GetLiveTimeline(playback) is { } tl)
         {
             frac = Math.Clamp((float)(tl.CurrentMs / (double)tl.DurationMs), 0f, 1f);
-            trailing = $"{UiUtil.FormatTime(TimeSpan.FromMilliseconds(tl.CurrentMs))} / {UiUtil.FormatTime(TimeSpan.FromMilliseconds(tl.DurationMs))}";
+            trailing = UiUtil.FormatTimePairMs(tl.CurrentMs, tl.DurationMs);
         }
         else if (!isLive && playback.Position is { } pos && pos.Total > TimeSpan.Zero)
         {
             frac = Math.Clamp((float)(pos.Current / pos.Total), 0f, 1f);
-            trailing = $"{UiUtil.FormatTime(pos.Current)} / {UiUtil.FormatTime(pos.Total)}";
+            trailing = UiUtil.FormatTimePair(pos.Current, pos.Total);
         }
         else
         {
@@ -120,9 +164,9 @@ internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
         if (volAlpha > 0.03f)
         {
             cursorX -= btnSize;
-            var volTip = L.T(
-                $"Volume\nRight-click to {(masterMuted ? "unmute" : "mute")} master",
-                $"音量控制\n右键点击{(masterMuted ? "取消静音" : "一键静音")}");
+            var volTip = masterMuted
+                             ? L.T("Volume\nRight-click to unmute master", "音量控制\n右键点击取消静音")
+                             : L.T("Volume\nRight-click to mute master", "音量控制\n右键点击一键静音");
             if (UiWidgets.GhostIconButton(Theme, "lbar_vol",
                                           silent ? FontAwesomeIcon.VolumeMute : FontAwesomeIcon.VolumeUp,
                                           volTip, new Vector2(cursorX, topY), btnSize,
@@ -138,9 +182,24 @@ internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
         if (srcAlpha > 0.04f)
         {
             cursorX -= btnSize;
-            var tip = active is { } a
-                          ? L.T($"Listening to {a.NameOrFallback}\nClick to switch broadcaster", $"正在收听：{a.NameOrFallback}\n点击切换播主")
-                          : L.T("Choose who to listen to", "选择要收听的播主");
+            string tip;
+            if (active is { } a)
+            {
+                var isZh = L.IsChinese;
+                if (!string.Equals(a.NameOrFallback, cachedSrcTipName, StringComparison.Ordinal) || isZh != cachedSrcTipZh)
+                {
+                    cachedSrcTipName = a.NameOrFallback;
+                    cachedSrcTipZh = isZh;
+                    cachedSrcTip = isZh
+                                       ? $"正在收听：{a.NameOrFallback}\n点击切换播主"
+                                       : $"Listening to {a.NameOrFallback}\nClick to switch broadcaster";
+                }
+                tip = cachedSrcTip;
+            }
+            else
+            {
+                tip = L.T("Choose who to listen to", "选择要收听的播主");
+            }
             if (UiWidgets.GhostIconButton(Theme, "lbar_src", FontAwesomeIcon.Users, tip,
                                           new Vector2(cursorX, topY), btnSize,
                                           active is { Pinned: true } ? Theme.Accent : null, srcAlpha))
