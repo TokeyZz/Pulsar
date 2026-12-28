@@ -81,6 +81,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
     public readonly WindowSystem WindowSystem = new("Pulsar");
     private MainWindow MainWindow { get; init; }
     private OverheadLyricsOverlay OverheadLyrics { get; init; }
+    internal ToastOverlay ToastOverlay { get; init; }
 
     private ReconnectingEngine? ListenEngine { get; set; }
     private ReconnectingEngine? BroadcastEngine { get; set; }
@@ -95,6 +96,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
         MainWindow = new MainWindow(this);
         OverheadLyrics = new OverheadLyricsOverlay(this, MainWindow.Theme);
+        ToastOverlay = new ToastOverlay(this, MainWindow.Theme);
+        ChatNotifier.ToastSink = (kind, heading, message) => ToastOverlay.Enqueue(kind, heading, message);
         WindowSystem.AddWindow(MainWindow);
         WindowSystem.AddWindow(new ListeningBar(this, MainWindow.Theme));
         WindowSystem.AddWindow(new BroadcastBar(this, MainWindow.Theme));
@@ -109,6 +112,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
         PluginInterface.UiBuilder.Draw += WindowSystem.Draw;
         PluginInterface.UiBuilder.Draw += OverheadLyrics.Draw;
+        PluginInterface.UiBuilder.Draw += ToastOverlay.Draw;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleMainUi;
         PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
     }
@@ -203,6 +207,9 @@ public sealed class Plugin : IAsyncDalamudPlugin
     // But whatever.)
     public void FrameworkDispose()
     {
+        ChatNotifier.ToastSink = null;
+        FestiveTheme.ResetSessionState();
+        PluginInterface.UiBuilder.Draw -= ToastOverlay.Draw;
         PluginInterface.UiBuilder.Draw -= OverheadLyrics.Draw;
         PluginInterface.UiBuilder.Draw -= WindowSystem.Draw;
         PluginInterface.UiBuilder.OpenConfigUi -= ToggleMainUi;

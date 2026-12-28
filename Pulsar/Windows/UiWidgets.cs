@@ -101,11 +101,16 @@ internal static class UiWidgets
         return cur;
     }
 
-    internal static uint Col(Vector4 c)
+    internal static uint PackColorU32(Vector4 c, float alphaMul = 1f)
     {
-        var alpha = ImGui.GetStyle().Alpha;
-        return ImGui.GetColorU32(c with { W = c.W * alpha });
+        var r = (uint)(Math.Clamp(c.X, 0f, 1f) * 255f + 0.5f);
+        var g = (uint)(Math.Clamp(c.Y, 0f, 1f) * 255f + 0.5f);
+        var b = (uint)(Math.Clamp(c.Z, 0f, 1f) * 255f + 0.5f);
+        var a = (uint)(Math.Clamp(c.W * alphaMul, 0f, 1f) * 255f + 0.5f);
+        return (a << 24) | (b << 16) | (g << 8) | r;
     }
+
+    internal static uint Col(Vector4 c) => PackColorU32(c, ImGui.GetStyle().Alpha);
 
     internal static Vector4 Lerp(Vector4 a, Vector4 b, float t) =>
         new(a.X + ((b.X - a.X) * t),
@@ -115,6 +120,7 @@ internal static class UiWidgets
 
     /// <summary>
     /// Draws a rounded rectangle with smooth per-vertex gradient coloring (zero square-corner bleed!).
+    /// Reads style alpha once outside the vertex loop and packs ABGR inline (zero per-vertex P/Invoke).
     /// </summary>
     internal static unsafe void AddRoundedRectGradient(
         ImDrawListPtr dl,
@@ -138,14 +144,18 @@ internal static class UiWidgets
         var vtxData = dl.VtxBuffer.Data;
         var invW = 1f / w;
         var invH = 1f / h;
+        var styleAlpha = ImGui.GetStyle().Alpha;
+        var minX = min.X;
+        var minY = min.Y;
+
         for (var i = vtxStart; i < vtxEnd; i++)
         {
             var p = vtxData[i].Pos;
-            var u = Math.Clamp((p.X - min.X) * invW, 0f, 1f);
-            var v = Math.Clamp((p.Y - min.Y) * invH, 0f, 1f);
+            var u = Math.Clamp((p.X - minX) * invW, 0f, 1f);
+            var v = Math.Clamp((p.Y - minY) * invH, 0f, 1f);
             var top = Lerp(colTL, colTR, u);
             var bot = Lerp(colBL, colBR, u);
-            vtxData[i].Col = Col(Lerp(top, bot, v));
+            vtxData[i].Col = PackColorU32(Lerp(top, bot, v), styleAlpha);
         }
     }
 

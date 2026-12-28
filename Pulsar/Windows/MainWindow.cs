@@ -167,6 +167,7 @@ public class MainWindow : Window, IDisposable
     {
         if (Theme.Preset != plugin.Configuration.UiTheme)
             Theme.SetPreset(plugin.Configuration.UiTheme);
+        FestiveTheme.SyncFrame(plugin, Theme);
         activeStyle = Theme.PushMainWindowStyle();
     }
 
@@ -178,6 +179,10 @@ public class MainWindow : Window, IDisposable
 
     public override void Draw()
     {
+        var winMin = ImGui.GetWindowPos();
+        var winSize = ImGui.GetWindowSize();
+        FestiveTheme.DrawMainWindowBackdrop(winMin, winSize);
+
         var debug = plugin.Configuration.DebugMode;
         if (!debug && activeNavIndex > 2) activeNavIndex = 0;
 
@@ -209,5 +214,6 @@ public class MainWindow : Window, IDisposable
         }
 
         fileDialogManager.Draw();
+        FestiveTheme.DrawMainWindowOrnaments(Theme, winMin, winSize);
     }
 }

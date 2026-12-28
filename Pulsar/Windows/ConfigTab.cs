@@ -103,6 +103,17 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
                 theme.SetPreset(currentTheme);
                 cfg.Save();
             }
+
+            if (FestiveTheme.ShouldShowConfigToggle())
+            {
+                UiWidgets.SubtleDivider(theme, 4f);
+                DrawSwitch("seasonalTheme",
+                           L.T("Enable Spring Festival limited theme", "开启春节限定主题（瑞雪迎春）"),
+                           cfg.EnableSeasonalTheme,
+                           v => cfg.EnableSeasonalTheme = v,
+                           L.T("Seasonal theme active Lunar Dec 28 – Jan 15. Turn off to restore your regular theme.",
+                               "农历腊月廿八至正月十五限时生效，关闭后恢复上方所选的常规主题。"));
+            }
         }
 
         // 2. Floating Control Bars Style & Behavior
@@ -233,9 +244,17 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
         using (UiWidgets.BeginCard(theme))
         {
             if (UiWidgets.CollapsibleHeader(theme, "cfg_notify", FontAwesomeIcon.Bell,
-                                            L.T("Chat Notifications", "聊天栏提醒"), ref notifyOpen,
+                                            L.T("Notifications", "消息提醒"), ref notifyOpen,
                                             L.T($"{enabledCount} / 6 active", $"已开启 {enabledCount} / 6")))
             {
+                UiWidgets.SubtleDivider(theme, 3f);
+                DrawSwitch("notifyCornerToast",
+                           L.T("Show bottom-right notification popups", "在屏幕右下角弹出主题通知弹窗"),
+                           cfg.ShowCornerNotifications,
+                           v => cfg.ShowCornerNotifications = v,
+                           L.T("Displays themed toast popups in the bottom-right corner alongside chat alerts.",
+                               "同步在屏幕右下角以当前主题样式弹出提醒，不抢占游戏焦点，点击可关闭。"));
+
                 UiWidgets.SubtleDivider(theme, 3f);
                 ImGui.TextColored(theme.TextMuted, L.T("Notify when a nearby broadcaster is detected:", "检测到附近有人播歌时提醒："));
 

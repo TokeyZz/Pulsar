@@ -71,6 +71,8 @@ public class Configuration : IPluginConfiguration
 
     public UiLanguage Language { get; set; } = UiLanguage.Auto;
     public UiThemePreset UiTheme { get; set; } = UiThemePreset.ObsidianJade;
+    public bool EnableSeasonalTheme { get; set; } = true;
+    public int LastSeasonalGreetingYear { get; set; } = 0;
     public ControlBarStyle ControlBarStyle { get; set; } = ControlBarStyle.SleekPill;
 
     public bool DebugMode { get; set; } = false;
@@ -101,6 +103,7 @@ public class Configuration : IPluginConfiguration
     public bool MuteGameBgmWhileBroadcasting { get; set; } = true;
 
     // Note: nearby-broadcaster only sends one notification, even if multiple conditions are met
+    public bool ShowCornerNotifications { get; set; } = true;
     public bool NotifyNearbyBroadcaster { get; set; } = true;
     public bool NotifyNearbyBroadcasterAutoPlayOff { get; set; } = true;
     public bool NotifyNearbyBroadcasterWhileBroadcasting { get; set; } = false;

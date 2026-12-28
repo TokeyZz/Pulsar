@@ -40,7 +40,9 @@ internal readonly record struct UiPalette(
 internal sealed class UiTheme : IDisposable
 {
     private UiThemePreset preset;
+    private UiPalette basePalette;
     private UiPalette palette;
+    private float festiveBlend;
 
     public UiThemePreset Preset => preset;
     public UiPalette Palette => palette;
@@ -132,7 +134,57 @@ internal sealed class UiTheme : IDisposable
     {
         if (!Enum.IsDefined(next)) next = UiThemePreset.ObsidianJade;
         preset = next;
-        palette = GetPalette(next);
+        basePalette = GetPalette(next);
+        ApplyEffectivePalette();
+    }
+
+    internal void SetFestiveOverride(bool active, float blendAmount)
+    {
+        var next = active ? Math.Clamp(blendAmount, 0f, 1f) : 0f;
+        if (MathF.Abs(next - festiveBlend) < 0.001f) return;
+        festiveBlend = next;
+        ApplyEffectivePalette();
+    }
+
+    private void ApplyEffectivePalette()
+    {
+        if (festiveBlend <= 0.002f)
+        {
+            palette = basePalette;
+            return;
+        }
+
+        if (festiveBlend >= 0.998f || basePalette.FollowDalamud)
+        {
+            palette = FestiveTheme.Palette;
+            return;
+        }
+
+        var a = basePalette;
+        var b = FestiveTheme.Palette;
+        var t = festiveBlend;
+        palette = new UiPalette(
+            FollowDalamud: false,
+            WindowBg: UiWidgets.Lerp(a.WindowBg, b.WindowBg, t),
+            TitleBg: UiWidgets.Lerp(a.TitleBg, b.TitleBg, t),
+            CardBg: UiWidgets.Lerp(a.CardBg, b.CardBg, t),
+            CardBgAlt: UiWidgets.Lerp(a.CardBgAlt, b.CardBgAlt, t),
+            CardBorder: UiWidgets.Lerp(a.CardBorder, b.CardBorder, t),
+            CardBorderHover: UiWidgets.Lerp(a.CardBorderHover, b.CardBorderHover, t),
+            ControlBg: UiWidgets.Lerp(a.ControlBg, b.ControlBg, t),
+            ControlHover: UiWidgets.Lerp(a.ControlHover, b.ControlHover, t),
+            ControlActive: UiWidgets.Lerp(a.ControlActive, b.ControlActive, t),
+            TextPrimary: UiWidgets.Lerp(a.TextPrimary, b.TextPrimary, t),
+            TextSecondary: UiWidgets.Lerp(a.TextSecondary, b.TextSecondary, t),
+            TextMuted: UiWidgets.Lerp(a.TextMuted, b.TextMuted, t),
+            Accent: UiWidgets.Lerp(a.Accent, b.Accent, t),
+            AccentBright: UiWidgets.Lerp(a.AccentBright, b.AccentBright, t),
+            Success: UiWidgets.Lerp(a.Success, b.Success, t),
+            Warning: UiWidgets.Lerp(a.Warning, b.Warning, t),
+            Danger: UiWidgets.Lerp(a.Danger, b.Danger, t),
+            Info: UiWidgets.Lerp(a.Info, b.Info, t),
+            QueueAccent: UiWidgets.Lerp(a.QueueAccent, b.QueueAccent, t),
+            BarBg: UiWidgets.Lerp(a.BarBg, b.BarBg, t));
     }
 
     public static UiPalette GetPalette(UiThemePreset p) => p switch

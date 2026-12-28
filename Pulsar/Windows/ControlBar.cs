@@ -45,6 +45,15 @@ internal abstract class ControlBar : Window
     private float smoothedPeak;
     private UiTheme.StyleToken? activeStyle;
 
+    // Cached relative orbital progress polyline to avoid recomputing 48+ trig calls when progress/size are steady.
+    private readonly Vector2[] orbitalRelPts = new Vector2[80];
+    private int orbitalPtCount;
+    private Vector2 orbitalTipRel;
+    private Vector2 orbitalCachedSize;
+    private float orbitalCachedRounding;
+    private float orbitalCachedFrac = -1f;
+    private float orbitalCachedScale;
+
     private readonly string ambientId;
     private readonly string vizId;
     private readonly string titleId;
@@ -98,6 +107,7 @@ internal abstract class ControlBar : Window
     {
         if (Theme.Preset != Plugin.Configuration.UiTheme)
             Theme.SetPreset(Plugin.Configuration.UiTheme);
+        FestiveTheme.SyncFrame(Plugin, Theme);
 
         Flags = Locked ? BaseFlags | ImGuiWindowFlags.NoMove : BaseFlags;
 
@@ -161,8 +171,11 @@ internal abstract class ControlBar : Window
         var targetPeak = model.IsPlaying ? (model.PeakLevel > 0.001f ? model.PeakLevel : 0.45f) : 0f;
         smoothedPeak += (targetPeak - smoothedPeak) * (1f - MathF.Exp(-8f * dt));
 
-        // Smooth ambient cover-art color transition
-        var targetAmbient = model.Cover.AmbientColor ?? model.StateColor;
+        // Smooth ambient cover-art color transition (harmonized with imperial gold when festive egg is active)
+        var baseAmbient = model.Cover.AmbientColor ?? model.StateColor;
+        var targetAmbient = FestiveTheme.Blend > 0.01f
+                                ? UiWidgets.Lerp(baseAmbient, FestiveTheme.ImperialGold, FestiveTheme.Blend * 0.78f)
+                                : baseAmbient;
         var ambient = UiWidgets.SmoothColor(ambientId, targetAmbient, 3.6f);
 
         var winMin = ImGui.GetWindowPos();
@@ -181,9 +194,12 @@ internal abstract class ControlBar : Window
         else
             DrawSingleRowGlassLayout(winMin, winSize, style, ambient, model);
 
-        // 3. Draw popups & subtle hover resize handle
+        // 3. Draw popups, subtle hover resize handle & seasonal ornaments
         DrawPopups();
         if (!Locked) DrawResizeHandle(winMin, winSize, ambient);
+
+        var barVesselAlpha = style == ControlBarStyle.UltraCompact ? (hoverT * 0.90f) : 1f;
+        FestiveTheme.DrawControlBarOrnaments(Theme, winMin, winSize, GetVesselRounding(style, winSize, s), style, barVesselAlpha);
 
         hovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.RootAndChildWindows |
                                         ImGuiHoveredFlags.AllowWhenBlockedByActiveItem |
@@ -212,6 +228,7 @@ internal abstract class ControlBar : Window
 
         var baseBg = Theme.BarBg with { W = (style == ControlBarStyle.AccentGlow ? 0.90f : 0.92f) * vesselAlpha };
         dl.AddRectFilled(min, max, UiWidgets.Col(baseBg), rounding);
+        FestiveTheme.DrawControlBarBackdrop(dl, min, max, rounding, vesselAlpha);
 
         // Ambient cover-color gradient wash following the exact rounded capsule silhouette (zero square corners!)
         if (style == ControlBarStyle.AccentGlow)
@@ -499,25 +516,6 @@ internal abstract class ControlBar : Window
         var w = MathF.Max(2f, x1 - x0);
         var h = MathF.Max(2f, y1 - y0);
         var r = MathF.Min(MathF.Max(1f, rounding - inset), MathF.Min(w, h) * 0.5f);
-        var midX = (x0 + x1) * 0.5f;
-
-        var cTR = new Vector2(x1 - r, y0 + r);
-        var cBR = new Vector2(x1 - r, y1 - r);
-        var cBL = new Vector2(x0 + r, y1 - r);
-        var cTL = new Vector2(x0 + r, y0 + r);
-
-        var arcLen = r * (MathF.PI * 0.5f);
-        var seg1 = MathF.Max(0f, (x1 - r) - midX);         // top-right straight
-        var seg2 = arcLen;                                  // TR arc (-pi/2 -> 0)
-        var seg3 = MathF.Max(0f, (y1 - r) - (y0 + r));     // right vertical
-        var seg4 = arcLen;                                  // BR arc (0 -> pi/2)
-        var seg5 = MathF.Max(0f, (x1 - r) - (x0 + r));     // bottom straight
-        var seg6 = arcLen;                                  // BL arc (pi/2 -> pi)
-        var seg7 = seg3;                                    // left vertical
-        var seg8 = arcLen;                                  // TL arc (pi -> 3pi/2)
-        var seg9 = MathF.Max(0f, midX - (x0 + r));         // top-left straight
-        var perimeter = seg1 + seg2 + seg3 + seg4 + seg5 + seg6 + seg7 + seg8 + seg9;
-        if (perimeter <= 1f) return;
 
         // Subtle base orbital bezel track
         dl.AddRect(new Vector2(x0, y0), new Vector2(x1, y1),
@@ -526,74 +524,121 @@ internal abstract class ControlBar : Window
         if (frac <= 0.001f) return;
 
         var fullLap = frac >= 0.999f;
-        var targetLen = perimeter * frac;
 
-        // Compute the partial orbital polyline ONCE on the stack (zero heap allocs, half the trig work)
-        Span<Vector2> pts = stackalloc Vector2[80];
-        var count = 0;
-        var start = new Vector2(midX, y0);
-        pts[count++] = start;
-        var tipPos = start;
-        var rem = targetLen;
-
-        bool StepLine(Vector2 a, Vector2 b, float len, ref Span<Vector2> buf, ref int n, ref Vector2 tip, ref float rLeft)
+        // Rebuild relative orbital polyline ONLY when size, rounding, scale, or progress meaningfully changes.
+        if (MathF.Abs(orbitalCachedFrac - frac) > 0.0004f ||
+            MathF.Abs(orbitalCachedSize.X - winSize.X) > 0.25f ||
+            MathF.Abs(orbitalCachedSize.Y - winSize.Y) > 0.25f ||
+            MathF.Abs(orbitalCachedRounding - rounding) > 0.1f ||
+            MathF.Abs(orbitalCachedScale - s) > 0.01f)
         {
-            if (len <= 0.001f) return true;
-            if (rLeft >= len)
+            orbitalCachedFrac = frac;
+            orbitalCachedSize = winSize;
+            orbitalCachedRounding = rounding;
+            orbitalCachedScale = s;
+
+            var rx0 = inset;
+            var ry0 = inset;
+            var rx1 = winSize.X - inset;
+            var ry1 = winSize.Y - inset;
+            var rMidX = (rx0 + rx1) * 0.5f;
+            var arcLen = r * (MathF.PI * 0.5f);
+            var seg1 = MathF.Max(0f, (rx1 - r) - rMidX);       // top-right straight
+            var seg2 = arcLen;                                  // TR arc (-pi/2 -> 0)
+            var seg3 = MathF.Max(0f, (ry1 - r) - (ry0 + r));   // right vertical
+            var seg4 = arcLen;                                  // BR arc (0 -> pi/2)
+            var seg5 = MathF.Max(0f, (rx1 - r) - (rx0 + r));   // bottom straight
+            var seg6 = arcLen;                                  // BL arc (pi/2 -> pi)
+            var seg7 = seg3;                                    // left vertical
+            var seg8 = arcLen;                                  // TL arc (pi -> 3pi/2)
+            var seg9 = MathF.Max(0f, rMidX - (rx0 + r));       // top-left straight
+            var perimeter = seg1 + seg2 + seg3 + seg4 + seg5 + seg6 + seg7 + seg8 + seg9;
+            if (perimeter <= 1f)
             {
-                if (n < buf.Length) buf[n++] = b;
-                tip = b;
-                rLeft -= len;
-                return true;
+                orbitalPtCount = 0;
+                return;
             }
-            var u = Math.Clamp(rLeft / len, 0f, 1f);
-            tip = Vector2.Lerp(a, b, u);
-            if (n < buf.Length) buf[n++] = tip;
-            rLeft = 0f;
-            return false;
-        }
 
-        bool StepArc(Vector2 center, float aStart, float aEnd, float len, float rad, ref Span<Vector2> buf, ref int n, ref Vector2 tip, ref float rLeft)
-        {
-            if (len <= 0.001f) return true;
-            var complete = rLeft >= len;
-            var u = complete ? 1f : Math.Clamp(rLeft / len, 0f, 1f);
-            var aStop = complete ? aEnd : aStart + ((aEnd - aStart) * u);
-            var segs = complete ? 12 : Math.Max(2, (int)MathF.Ceiling(12f * u));
-            var step = (aStop - aStart) / segs;
-            for (var k = 1; k <= segs && n < buf.Length; k++)
+            var targetLen = perimeter * frac;
+            var rcTR = new Vector2(rx1 - r, ry0 + r);
+            var rcBR = new Vector2(rx1 - r, ry1 - r);
+            var rcBL = new Vector2(rx0 + r, ry1 - r);
+            var rcTL = new Vector2(rx0 + r, ry0 + r);
+
+            var count = 0;
+            var start = new Vector2(rMidX, ry0);
+            orbitalRelPts[count++] = start;
+            var tipRel = start;
+            var rem = targetLen;
+
+            static bool StepLine(Vector2 a, Vector2 b, float len, Vector2[] buf, ref int n, ref Vector2 tip, ref float rLeft)
             {
-                var ang = aStart + (step * k);
-                var p = center + (new Vector2(MathF.Cos(ang), MathF.Sin(ang)) * rad);
-                buf[n++] = p;
-                tip = p;
+                if (len <= 0.001f) return true;
+                if (rLeft >= len)
+                {
+                    if (n < buf.Length) buf[n++] = b;
+                    tip = b;
+                    rLeft -= len;
+                    return true;
+                }
+                var u = Math.Clamp(rLeft / len, 0f, 1f);
+                tip = Vector2.Lerp(a, b, u);
+                if (n < buf.Length) buf[n++] = tip;
+                rLeft = 0f;
+                return false;
             }
-            rLeft = complete ? rLeft - len : 0f;
-            return complete;
+
+            static bool StepArc(Vector2 center, float aStart, float aEnd, float len, float rad, Vector2[] buf, ref int n, ref Vector2 tip, ref float rLeft)
+            {
+                if (len <= 0.001f) return true;
+                var complete = rLeft >= len;
+                var u = complete ? 1f : Math.Clamp(rLeft / len, 0f, 1f);
+                var aStop = complete ? aEnd : aStart + ((aEnd - aStart) * u);
+                var segs = complete ? 10 : Math.Max(2, (int)MathF.Ceiling(10f * u));
+                var step = (aStop - aStart) / segs;
+                for (var k = 1; k <= segs && n < buf.Length; k++)
+                {
+                    var (sin, cos) = MathF.SinCos(aStart + (step * k));
+                    var p = center + (new Vector2(cos, sin) * rad);
+                    buf[n++] = p;
+                    tip = p;
+                }
+                rLeft = complete ? rLeft - len : 0f;
+                return complete;
+            }
+
+            if (StepLine(new Vector2(rMidX, ry0), new Vector2(rx1 - r, ry0), seg1, orbitalRelPts, ref count, ref tipRel, ref rem) &&
+                StepArc(rcTR, -MathF.PI * 0.5f, 0f, seg2, r, orbitalRelPts, ref count, ref tipRel, ref rem) &&
+                StepLine(new Vector2(rx1, ry0 + r), new Vector2(rx1, ry1 - r), seg3, orbitalRelPts, ref count, ref tipRel, ref rem) &&
+                StepArc(rcBR, 0f, MathF.PI * 0.5f, seg4, r, orbitalRelPts, ref count, ref tipRel, ref rem) &&
+                StepLine(new Vector2(rx1 - r, ry1), new Vector2(rx0 + r, ry1), seg5, orbitalRelPts, ref count, ref tipRel, ref rem) &&
+                StepArc(rcBL, MathF.PI * 0.5f, MathF.PI, seg6, r, orbitalRelPts, ref count, ref tipRel, ref rem) &&
+                StepLine(new Vector2(rx0, ry1 - r), new Vector2(rx0, ry0 + r), seg7, orbitalRelPts, ref count, ref tipRel, ref rem) &&
+                StepArc(rcTL, MathF.PI, MathF.PI * 1.5f, seg8, r, orbitalRelPts, ref count, ref tipRel, ref rem))
+            {
+                StepLine(new Vector2(rx0 + r, ry0), new Vector2(rMidX, ry0), seg9, orbitalRelPts, ref count, ref tipRel, ref rem);
+            }
+
+            orbitalPtCount = count;
+            orbitalTipRel = tipRel;
         }
 
-        if (StepLine(new Vector2(midX, y0), new Vector2(x1 - r, y0), seg1, ref pts, ref count, ref tipPos, ref rem) &&
-            StepArc(cTR, -MathF.PI * 0.5f, 0f, seg2, r, ref pts, ref count, ref tipPos, ref rem) &&
-            StepLine(new Vector2(x1, y0 + r), new Vector2(x1, y1 - r), seg3, ref pts, ref count, ref tipPos, ref rem) &&
-            StepArc(cBR, 0f, MathF.PI * 0.5f, seg4, r, ref pts, ref count, ref tipPos, ref rem) &&
-            StepLine(new Vector2(x1 - r, y1), new Vector2(x0 + r, y1), seg5, ref pts, ref count, ref tipPos, ref rem) &&
-            StepArc(cBL, MathF.PI * 0.5f, MathF.PI, seg6, r, ref pts, ref count, ref tipPos, ref rem) &&
-            StepLine(new Vector2(x0, y1 - r), new Vector2(x0, y0 + r), seg7, ref pts, ref count, ref tipPos, ref rem) &&
-            StepArc(cTL, MathF.PI, MathF.PI * 1.5f, seg8, r, ref pts, ref count, ref tipPos, ref rem))
-        {
-            StepLine(new Vector2(x0 + r, y0), new Vector2(midX, y0), seg9, ref pts, ref count, ref tipPos, ref rem);
-        }
+        var ptCount = orbitalPtCount;
+        if (ptCount < 2) return;
 
-        if (count < 2) return;
+        Span<Vector2> pts = stackalloc Vector2[ptCount];
+        for (var i = 0; i < ptCount; i++)
+            pts[i] = winMin + orbitalRelPts[i];
+        var tipPos = winMin + orbitalTipRel;
 
         var strokeFlags = fullLap ? ImDrawFlags.Closed : ImDrawFlags.None;
         if (model.IsPlaying)
-            dl.AddPolyline(ref pts[0], count, UiWidgets.Col(ambient with { W = 0.26f }), strokeFlags, thick + (2.4f * s));
+            dl.AddPolyline(ref pts[0], ptCount, UiWidgets.Col(ambient with { W = 0.26f }), strokeFlags, thick + (2.4f * s));
 
         var beamCol = model.IsPlaying
                           ? UiWidgets.Lerp(ambient, Vector4.One, 0.22f) with { W = 0.98f }
                           : ambient with { W = 0.58f };
-        dl.AddPolyline(ref pts[0], count, UiWidgets.Col(beamCol), strokeFlags, thick);
+        dl.AddPolyline(ref pts[0], ptCount, UiWidgets.Col(beamCol), strokeFlags, thick);
 
         // Subtle luminous leading spark gliding along the rim while playing
         if (model.IsPlaying && !fullLap)
